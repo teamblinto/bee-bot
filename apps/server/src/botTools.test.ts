@@ -948,7 +948,10 @@ describe("progress budgets", () => {
   function seed(sql: string, rows: unknown[][]) {
     const db = new DatabaseSync(NodePath.join(dataDir, "beebot.db"));
     const statement = db.prepare(sql);
+    // One commit: each autocommit insert fsyncs, and 300 of them outlast the timeout on Windows CI.
+    db.exec("BEGIN");
     for (const row of rows) statement.run(...(row as string[]));
+    db.exec("COMMIT");
     db.close();
   }
   // Every run so far started long ago, and the task just after, so seeded rows count after both.
