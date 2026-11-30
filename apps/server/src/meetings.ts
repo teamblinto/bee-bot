@@ -66,8 +66,8 @@ type CloseReason = "facilitator" | "time" | "turn_cap";
 
 export const maxDaysAhead = 7;
 const maxLivePerFacilitator = 3;
-const openGraceMs = 60 * 60_000;
-const hardStopMs = 10 * 60_000;
+export const openGraceMs = 60 * 60_000;
+export const hardStopMs = 10 * 60_000;
 const teamMemoryChars = 2000;
 
 // The model's clock can lag a little, so a time up to a minute past still counts as now.

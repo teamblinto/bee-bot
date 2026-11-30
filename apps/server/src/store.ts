@@ -59,7 +59,7 @@ import {
 import { parseManifest } from "./broker.ts";
 import { openPolicy } from "./policy.ts";
 import { outwardTool, type RecoveryVerdict } from "./recovery.ts";
-import { type MeetingDelivery, openMeetings } from "./meetings.ts";
+import { hardStopMs, type MeetingDelivery, openGraceMs, openMeetings } from "./meetings.ts";
 import { openRooms } from "./rooms.ts";
 import { inboxTarget, skillsTarget as boxSkillsDir } from "@beebot/boxd/protocol";
 import { openSkills, skillsDir } from "./skills.ts";
@@ -1200,6 +1200,9 @@ const RoutineRow = Routine.omit({ staggerMs: true })
   }));
 const SetupFailures = z.object({ setupFailures: z.number() });
 const LastActivity = z.object({ at: z.string().nullable() });
+const MeetingTimes = z.array(
+  z.object({ status: z.string(), scheduledAt: z.string(), endsAt: z.string().nullable() }),
+);
 
 export type ClaimedRun = {
   id: string;
@@ -1958,6 +1961,26 @@ export function openEventStore(dataDir: string) {
     `SELECT ${routineColumns} FROM routines
      WHERE enabled = 1 AND next_fire_at <= ?
        AND bot_id IN (SELECT id FROM bots WHERE archived_at IS NULL) ORDER BY rowid`,
+  );
+  const selectEnabledRoutines = db.prepare(
+    `SELECT ${routineColumns} FROM routines
+     WHERE enabled = 1 AND next_fire_at IS NOT NULL
+       AND bot_id IN (SELECT id FROM bots WHERE archived_at IS NULL)`,
+  );
+  const selectNextDue = db.prepare(
+    `SELECT MIN(at) AS at FROM (
+       SELECT retry_at AS at FROM routine_firings WHERE status = 'ran' AND retry_at > ?1
+       UNION ALL SELECT not_before FROM wakes WHERE status = 'pending' AND not_before > ?1
+       UNION ALL SELECT blocked_until FROM engine_accounts WHERE blocked_until > ?1
+       UNION ALL SELECT expires_at FROM continuations WHERE status = 'waiting' AND expires_at > ?1
+       UNION ALL SELECT next_check_at FROM waits WHERE status = 'pending' AND next_check_at > ?1
+       UNION ALL SELECT expires_at FROM waits WHERE status = 'pending' AND expires_at > ?1
+       UNION ALL SELECT next_attempt_at FROM outbox
+         WHERE status = 'pending' AND next_attempt_at > ?1)`,
+  );
+  const selectMeetingTimes = db.prepare(
+    `SELECT status, scheduled_at AS scheduledAt, ends_at AS endsAt FROM meetings
+     WHERE status IN ('scheduled', 'open', 'running')`,
   );
   const insertRoutine = db.prepare(
     `INSERT INTO routines (id, bot_id, name, prompt, cron, timezone, enabled, skip_if_later_mins,
@@ -3657,6 +3680,31 @@ export function openEventStore(dataDir: string) {
       }),
 
     dueWakes: (now: string) => z.array(WakeRow).parse(selectDueWakes.all(now)),
+    // The earliest moment after `now` that the pump has work it can't be told about by an event.
+    nextDueAt: (now: string) => {
+      const after = Date.parse(now);
+      const routines = selectEnabledRoutines
+        .all()
+        .map((row) => RoutineRow.parse(row))
+        .map(({ nextFireAt, staggerMs }) => Date.parse(z.string().parse(nextFireAt)) + staggerMs);
+      const meetingTimes = MeetingTimes.parse(selectMeetingTimes.all()).flatMap(
+        ({ status, scheduledAt, endsAt }) => {
+          const scheduled = Date.parse(scheduledAt);
+          if (status === "scheduled") {
+            return [scheduled];
+          }
+          if (status === "open") {
+            return [scheduled + openGraceMs];
+          }
+          return endsAt === null ? [] : [Date.parse(endsAt), Date.parse(endsAt) + hardStopMs];
+        },
+      );
+      const stored = LastActivity.parse(selectNextDue.get(now)).at;
+      const times = [...routines, ...meetingTimes, ...(stored ? [Date.parse(stored)] : [])].filter(
+        (time) => time > after,
+      );
+      return times.length > 0 ? new Date(Math.min(...times)).toISOString() : null;
+    },
     queuedRuns: () => z.array(QueuedRun).parse(selectQueuedRuns.all()),
     botIds: () =>
       z

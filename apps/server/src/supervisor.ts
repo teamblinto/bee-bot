@@ -19,7 +19,8 @@ import { type AwakeClock, createAwakeClock, createWatchdog } from "./watchdog.ts
 
 const defaultTurnTimeoutMs = 10 * 60_000;
 const defaultSilenceMs = 5 * 60_000;
-const tickMs = 1000;
+const observeMs = 1000;
+const maxIdleMs = 15_000;
 const minBlockMs = 1000;
 const maxBlockMs = 24 * 60 * 60_000;
 const deltaBatchMs = 50;
@@ -174,6 +175,8 @@ export function createSupervisor({
     }
   >();
   let closing = false;
+  let pumping = false;
+  let timer: NodeJS.Timeout | undefined;
 
   store.recover(bootId, (run, at) => {
     const unsettledEffects = store.effects.settleRunEffects(run.id, "uncertain").length;
@@ -544,6 +547,7 @@ export function createSupervisor({
     if (closing) {
       return;
     }
+    pumping = true;
     const now = new Date().toISOString();
     try {
       store.clearExpiredBlocks(now);
@@ -562,13 +566,6 @@ export function createSupervisor({
           console.error(`beebotd: wake ${wake.id} failed`, error);
         }
       }
-      for (const [runId, { steer }] of turns) {
-        try {
-          steer();
-        } catch (error) {
-          console.error(`beebotd: steer of run ${runId} failed`, error);
-        }
-      }
       for (const run of store.queuedRuns()) {
         try {
           startRun(run.id, run.botId, run.engineAccountId, now);
@@ -579,8 +576,33 @@ export function createSupervisor({
       outbox.drain(now);
     } catch (error) {
       console.error(error);
+    } finally {
+      pumping = false;
+    }
+    try {
+      const due = store.nextDueAt(new Date().toISOString());
+      schedule(
+        due === null ? maxIdleMs : Math.min(Math.max(Date.parse(due) - Date.now(), 0), maxIdleMs),
+      );
+    } catch (error) {
+      console.error(error);
+      schedule(maxIdleMs);
     }
   }
+
+  function schedule(ms: number) {
+    clearTimeout(timer);
+    timer = setTimeout(pump, ms);
+    timer.unref();
+  }
+
+  // Writes from inside the pump are already acted on, and the pump reschedules itself at its end.
+  store.onEvent(() => {
+    if (!pumping && !closing) {
+      schedule(0);
+    }
+  });
+  schedule(0);
 
   function stopBot(botId: string) {
     store.continuations.stopContinuations(botId);
@@ -614,12 +636,19 @@ export function createSupervisor({
     }
   }
 
-  const ticker = setInterval(() => {
+  // The awake clock reads a gap over 15 s as sleep, so it is observed more often than that.
+  const observer = setInterval(() => {
     clock.observe();
     watch();
-    pump();
-  }, tickMs);
-  ticker.unref();
+    for (const [runId, { steer }] of turns) {
+      try {
+        steer();
+      } catch (error) {
+        console.error(`beebotd: steer of run ${runId} failed`, error);
+      }
+    }
+  }, observeMs);
+  observer.unref();
 
   return {
     pump,
@@ -666,7 +695,8 @@ export function createSupervisor({
     },
     close: async () => {
       closing = true;
-      clearInterval(ticker);
+      clearInterval(observer);
+      clearTimeout(timer);
       const ending = [...turns.values()];
       for (const { controller } of ending) {
         controller.abort("shutdown");
