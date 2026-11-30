@@ -18,6 +18,7 @@ import {
   LimitOverrides,
   type LimitRefusal,
   maxAvatarSeed,
+  MeetingTemplate,
   mentionKey,
   MemoryItem,
   memoryRequest,
@@ -1089,6 +1090,22 @@ export const migrations: Array<{
     CREATE UNIQUE INDEX meeting_positions_one_per_bot ON meeting_records (proposal_id, owner_bot_id)
       WHERE kind = 'position';`,
   },
+  {
+    name: "advanced_autonomy",
+    sql: `ALTER TABLE routines ADD COLUMN task_id TEXT REFERENCES tasks (id);
+    ALTER TABLE routines ADD COLUMN meeting_json TEXT;
+    CREATE INDEX routines_by_task ON routines (task_id) WHERE task_id IS NOT NULL;
+    ALTER TABLE rooms ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE tasks ADD COLUMN fork INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE runs ADD COLUMN fork INTEGER NOT NULL DEFAULT 0;
+    DROP INDEX runs_one_active_per_bot;
+    CREATE UNIQUE INDEX runs_one_active_per_bot ON runs (bot_id)
+      WHERE status IN ('Queued', 'Running') AND fork = 0;
+    CREATE UNIQUE INDEX runs_one_active_per_scope ON runs (scope_id)
+      WHERE status IN ('Queued', 'Running');
+    ALTER TABLE meetings ADD COLUMN prep_minutes INTEGER;
+    ALTER TABLE meetings ADD COLUMN prep_sent_at TEXT;`,
+  },
 ];
 
 const Migration = z.object({ id: z.number(), name: z.string() });
@@ -1168,7 +1185,15 @@ const WakeRow = z.object({
 });
 export type Wake = z.infer<typeof WakeRow>;
 const RoutineRow = Routine.omit({ staggerMs: true })
-  .extend({ enabled: z.number().transform(Boolean) })
+  .extend({
+    enabled: z.number().transform(Boolean),
+    meeting: z
+      .string()
+      .nullable()
+      .transform((json) =>
+        MeetingTemplate.nullable().parse(json === null ? null : JSON.parse(json)),
+      ),
+  })
   .transform((routine) => ({
     ...routine,
     staggerMs: routine.kind === "once" ? 0 : staggerMs(routine.id),
@@ -1925,7 +1950,8 @@ export function openEventStore(dataDir: string) {
     timezone, enabled,
     skip_if_later_mins AS skipIfLaterMins, next_fire_at AS nextFireAt,
     paused_reason AS pausedReason, last_tick_at AS lastTickAt,
-    last_attempt_at AS lastAttemptAt, created_at AS createdAt`;
+    last_attempt_at AS lastAttemptAt, created_at AS createdAt, approved_at AS approvedAt,
+    task_id AS taskId, meeting_json AS meeting`;
   const selectRoutines = db.prepare(`SELECT ${routineColumns} FROM routines ORDER BY rowid`);
   const selectRoutine = db.prepare(`SELECT ${routineColumns} FROM routines WHERE id = ?`);
   const selectDueRoutines = db.prepare(

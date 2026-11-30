@@ -36,6 +36,7 @@ const TaskRow = Task.extend({
   outcome: json(Task.shape.outcome).nullable(),
   needsApproval: json(NeedsApproval).nullable(),
   blockedBy: json(Task.shape.blockedBy),
+  fork: z.number().transform(Boolean),
 });
 const NextRow = TaskRow.extend({ pendingJson: z.string() });
 const OwnerRow = z.object({ id: z.string() });
@@ -124,7 +125,7 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
     status, result_message_id AS resultMessageId, parent_task_id AS parentTaskId,
     root_task_id AS rootTaskId, origin, done_when AS doneWhen, outcome_json AS outcome,
     json_extract(outcome_json, '$.needsApproval') AS needsApproval,
-    progress_at AS progressAt, blocked_by_json AS blockedBy, created_at AS createdAt,
+    progress_at AS progressAt, blocked_by_json AS blockedBy, fork, created_at AS createdAt,
     updated_at AS updatedAt`;
   const active = "('queued', 'open', 'waiting', 'needs_input')";
   const selectTask = db.prepare(`SELECT ${taskColumns} FROM tasks WHERE id = ?`);

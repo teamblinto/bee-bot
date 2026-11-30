@@ -1398,6 +1398,9 @@ export async function startServer({
       }
       case "delete-routine":
         return store.deleteRoutine(command.routineId) ? ok : notFound;
+      case "create-goal":
+      case "update-goal":
+        return { status: 501, body: { code: "not_implemented" } };
       case "add-skill": {
         const { text, folder } = command;
         if ((text === undefined) === (folder === undefined)) {

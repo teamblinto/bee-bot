@@ -273,6 +273,7 @@ it("keeps queued and waiting tasks, and drops finished ones", () => {
       progressAt: null,
       needsApproval: null,
       blockedBy: [],
+      fork: false,
       createdAt: "now",
       updatedAt: "now",
     },
@@ -613,6 +614,9 @@ const routine = (id: string): Routine => ({
   lastTickAt: null,
   lastAttemptAt: null,
   createdAt: "now",
+  approvedAt: "now",
+  taskId: null,
+  meeting: null,
 });
 const firing = (
   id: string,
