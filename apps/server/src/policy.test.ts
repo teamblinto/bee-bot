@@ -90,6 +90,31 @@ describe("broker taint", () => {
   });
 });
 
+describe("turn scope", () => {
+  const keyRun = (key: string) => {
+    const { run } = startRun();
+    db.prepare(
+      "UPDATE wakes SET idempotency_key = ? WHERE id = (SELECT wake_id FROM runs WHERE id = ?)",
+    ).run(key, run.id);
+    return run;
+  };
+  const turnScope = { kind: "deny", reason: "turn_scope" };
+
+  it("a nudge turn may use only follow_up, report_progress and ask_user", () => {
+    const run = keyRun(`message:nudge:${crypto.randomUUID()}:2026-11-23`);
+    expect(store.policy.check(run, "report_progress", {}).kind).toBe("allow");
+    expect(store.policy.check(run, "Bash", { command: "ls" })).toEqual(turnScope);
+    expect(store.policy.check(run, "delegate", {})).toEqual(turnScope);
+    expect(lastAudit()).toMatchObject({ status: "deny", reason: "turn_scope", tool: "delegate" });
+  });
+
+  it("a fork turn can't fork", () => {
+    const run = keyRun(`task:fork:${crypto.randomUUID()}`);
+    expect(store.policy.check(run, "run_fork", {})).toEqual(turnScope);
+    expect(store.policy.check(run, "delegate", {}).kind).toBe("allow");
+  });
+});
+
 describe("audit", () => {
   it("records who started the run, whether anyone watched, and only a digest of the input", () => {
     const { run } = startRun(false);
