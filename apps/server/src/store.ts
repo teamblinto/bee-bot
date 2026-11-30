@@ -1624,13 +1624,14 @@ export function openEventStore(dataDir: string) {
   const heldLegs = (scopeId: string) =>
     z.object({ untrusted: z.number(), private: z.number() }).parse(selectHeldLegs.get(scopeId));
   const holdPrivate = db.prepare("UPDATE scopes SET legs_private = 1 WHERE id = ?");
-  // A scope's input is every message in its room but its own bot's. Bot rows from before bot_id
-  // are the scope's own bot.
+  // A scope's input is every message in its room but its own bot's, apart from a fork's goal and
+  // result, which its own copy wrote. Bot rows from before bot_id are the scope's own bot.
   const inputColumns = `m.id, m.body, m.event_seq AS seq, m.author, m.bot_id AS botId, b.name,
     m.chain_id AS chainId, m.hop, m.mentions, ${attachmentsOf("m.id")}`;
   const selectInput = db.prepare(
     `SELECT ${inputColumns} FROM messages m LEFT JOIN bots b ON b.id = m.bot_id
-     WHERE m.room_id = ? AND m.event_seq > ? AND (m.author = 'human' OR m.bot_id <> ?)
+     WHERE m.room_id = ? AND m.event_seq > ?
+       AND (m.author = 'human' OR m.bot_id <> ? OR m.id LIKE 'fork:%')
      ORDER BY m.event_seq`,
   );
   const selectRoomLines = db.prepare(
@@ -1720,6 +1721,12 @@ export function openEventStore(dataDir: string) {
   const cancelPendingWakes = db.prepare(
     "UPDATE wakes SET status = 'done' WHERE bot_id = ? AND status = 'pending'",
   );
+  // A run's restart failure drops the wakes of its own thread only: the main one or one fork's.
+  const cancelThreadWakes = db.prepare(
+    `UPDATE wakes SET status = 'done' WHERE bot_id = ?1 AND status = 'pending'
+       AND (scope_id = ?2 OR (?3 = 0 AND scope_id NOT IN
+         (SELECT s.id FROM scopes s JOIN rooms r ON r.id = s.room_id WHERE r.hidden = 1)))`,
+  );
   // A human's message is never served by a nudge's restricted turn.
   const retireNudgeWake = db.prepare(
     `UPDATE wakes SET status = 'done'
@@ -1740,11 +1747,15 @@ export function openEventStore(dataDir: string) {
      JOIN wakes w ON w.id = r.wake_id WHERE r.id = ?`,
   );
   // A run carries the chain of the task input it answers, even when a human's wake started it,
-  // and works on the one open task its bot owns.
+  // and works on the one open task its bot owns. A run in a fork's room works on that fork.
   const selectOrigin = db.prepare(
     `SELECT chain_id AS chainId, hop, depth,
-       COALESCE(task_id, CASE WHEN source IN ('task', 'continue') THEN (SELECT id FROM tasks
-         WHERE owner_bot_id = wakes.bot_id AND status = 'open') END) AS taskId
+       COALESCE(task_id, CASE
+         WHEN (SELECT hidden FROM rooms WHERE id = (SELECT room_id FROM scopes WHERE id = wakes.scope_id))
+           THEN (SELECT id FROM tasks WHERE fork = 1 AND status = 'open'
+             AND id = (SELECT room_id FROM scopes WHERE id = wakes.scope_id))
+         WHEN source IN ('task', 'continue') THEN (SELECT id FROM tasks
+           WHERE owner_bot_id = wakes.bot_id AND status = 'open' AND fork = 0) END) AS taskId
      FROM wakes WHERE id = ? OR (scope_id = ? AND status = 'pending' AND source = 'task')
      ORDER BY source = 'task' DESC, hop DESC LIMIT 1`,
   );
@@ -1790,8 +1801,15 @@ export function openEventStore(dataDir: string) {
     `SELECT id, bot_id AS botId, engine_account_id AS engineAccountId FROM runs
      WHERE status = 'Queued' ORDER BY rowid`,
   );
+  // The bot's main run. Forks run beside it, each in its own scope.
   const selectActiveRun = db.prepare(
+    `SELECT ${runColumns} FROM runs WHERE bot_id = ? AND status IN ('Queued', 'Running') AND fork = 0`,
+  );
+  const selectActiveRuns = db.prepare(
     `SELECT ${runColumns} FROM runs WHERE bot_id = ? AND status IN ('Queued', 'Running')`,
+  );
+  const selectScopeRun = db.prepare(
+    "SELECT 1 FROM runs WHERE scope_id = ? AND status IN ('Queued', 'Running')",
   );
   const selectProgress = db.prepare(
     `SELECT s.no_progress_runs AS noProgressRuns,
@@ -1823,7 +1841,7 @@ export function openEventStore(dataDir: string) {
   const insertRun = db.prepare(
     `INSERT OR IGNORE INTO runs
      (id, bot_id, scope_id, wake_id, engine_account_id, status, reason, chain_id, hop, depth,
-       task_id, created_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       task_id, fork, created_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const claim = db.prepare(
     `UPDATE runs SET status = 'Running', boot_id = ?, started_at = ?
@@ -2170,6 +2188,7 @@ export function openEventStore(dataDir: string) {
   };
   const getScope = (id: string) => Scope.parse(selectScope.get(id));
   const isGroup = (roomId: string) => rooms.getRoom(roomId)?.kind === "group";
+  const inFork = (scopeId: string) => rooms.getRoom(getScope(scopeId).roomId)?.hidden === true;
   const isArchived = (botId: string) => selectArchived.get(botId) !== undefined;
   const unackedInput = (scope: Scope) =>
     z.array(Input).parse(selectInput.all(scope.roomId, scope.ackedEventSeq, scope.botId));
@@ -2327,7 +2346,9 @@ export function openEventStore(dataDir: string) {
     const rows = z
       .array(Input)
       .parse(selectRoomLines.all(scope.roomId, after, highSeq))
-      .filter(({ botId }) => !scope.sessionStarted || botId !== scope.botId);
+      .filter(
+        ({ id, botId }) => !scope.sessionStarted || botId !== scope.botId || id.startsWith("fork:"),
+      );
     const lines = rows.map((line) => roomLine(scope, line));
     const room = rooms.getRoom(scope.roomId);
     const frame =
@@ -2459,6 +2480,7 @@ export function openEventStore(dataDir: string) {
       origin.hop,
       origin.depth,
       origin.taskId,
+      inFork(wake.scopeId) ? 1 : 0,
       now,
       endedAt,
     );
@@ -3481,9 +3503,9 @@ export function openEventStore(dataDir: string) {
       z.array(z.object({ id: z.string(), name: z.string() })).parse(selectChildren.all(botId)),
     spawnedBotCount: () => z.object({ n: z.number() }).parse(countSpawned.get()).n,
     botAccess: (id: string) => getBot(id)?.access,
-    botBusy: (id: string) => selectActiveRun.get(id) !== undefined,
+    botBusy: (id: string) => selectActiveRuns.get(id) !== undefined,
     botIdle: (id: string) =>
-      selectActiveRun.get(id) === undefined && selectBotPendingWake.get(id) === undefined,
+      selectActiveRuns.get(id) === undefined && selectBotPendingWake.get(id) === undefined,
     setBotPause: (id: string, reason: Bot["pauseReason"]) =>
       transaction(() => setPause(id, reason)),
     // An owner's pause is left alone: its reason says what the owner has to undo.
@@ -3924,9 +3946,10 @@ export function openEventStore(dataDir: string) {
       const input = unackedInput(getScope(wake.scopeId));
       const progress = Progress.parse(selectProgress.get(wake.id, wake.scopeId));
       return {
-        hasActiveRun:
-          selectActiveRun.get(wake.botId) !== undefined ||
-          selectEarlierInChain.get(wake.id) !== undefined,
+        hasActiveRun: inFork(wake.scopeId)
+          ? selectScopeRun.get(wake.scopeId) !== undefined
+          : selectActiveRun.get(wake.botId) !== undefined ||
+            selectEarlierInChain.get(wake.id) !== undefined,
         // A meeting turn's input is the meeting frame, while the bot still takes part.
         hasInput:
           input.length > 0 ||
@@ -4063,8 +4086,8 @@ export function openEventStore(dataDir: string) {
               roster: z.array(RosterRow).parse(selectRoster.all(run.botId)),
               rooms: rooms
                 .listRooms()
-                .flatMap(({ id: roomId, name: roomName, kind, members }) =>
-                  kind === "group" && members.includes(run.botId)
+                .flatMap(({ id: roomId, name: roomName, kind, members, hidden }) =>
+                  kind === "group" && !hidden && members.includes(run.botId)
                     ? [{ id: roomId, name: roomName ?? "Untitled room" }]
                     : [],
                 ),
@@ -4286,7 +4309,8 @@ export function openEventStore(dataDir: string) {
       }),
 
     // Pending wakes go too, or a follow-up would start right after the stop. Their input stays
-    // unacked, so the next message still carries it. Returns a Running run for the caller to abort.
+    // unacked, so the next message still carries it. Returns the Running runs, main and forks, for
+    // the caller to abort.
     stopBot: (botId: string) =>
       transaction(() => {
         tasks.cancelWaiting(botId);
@@ -4300,21 +4324,20 @@ export function openEventStore(dataDir: string) {
           meetings.settleRun(parked, "cancelled");
         }
         tasks.cancelUnstarted(botId);
-        const row = selectActiveRun.get(botId);
-        if (!row) {
-          return undefined;
+        const running: string[] = [];
+        for (const active of z.array(RunRow).parse(selectActiveRuns.all(botId))) {
+          if (active.status === "Running") {
+            running.push(active.id);
+            continue;
+          }
+          const ended = RunRow.parse(
+            endQueuedRun.get("Cancelled", "stopped", new Date().toISOString(), active.id),
+          );
+          recordRun(ended);
+          tasks.settleRun(ended, "cancelled", "");
+          meetings.settleRun(ended, "cancelled");
         }
-        const active = RunRow.parse(row);
-        if (active.status === "Running") {
-          return active.id;
-        }
-        const ended = RunRow.parse(
-          endQueuedRun.get("Cancelled", "stopped", new Date().toISOString(), active.id),
-        );
-        recordRun(ended);
-        tasks.settleRun(ended, "cancelled", "");
-        meetings.settleRun(ended, "cancelled");
-        return undefined;
+        return running;
       }),
 
     openApproval: (fields: Pick<Approval, "runId" | "botId" | "tool" | "digest">) =>
@@ -4524,7 +4547,10 @@ export function openEventStore(dataDir: string) {
             continue;
           }
           if (verdict !== "wait") {
-            meetings.cancelWakes(run.botId, () => cancelPendingWakes.run(run.botId));
+            const fork = inFork(run.scopeId) ? 1 : 0;
+            meetings.cancelWakes(run.botId, () =>
+              cancelThreadWakes.run(run.botId, run.scopeId, fork),
+            );
           }
           if (verdict !== "hold" && run.inputHighSeq !== null) {
             advanceAck.run(run.inputHighSeq, run.scopeId);

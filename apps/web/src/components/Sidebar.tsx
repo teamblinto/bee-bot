@@ -319,7 +319,7 @@ export function Sidebar({
   onNewRoom: () => void;
   onClose: () => void;
 }) {
-  const rooms = connection.chat.rooms.filter(({ kind }) => kind === "group");
+  const rooms = connection.chat.rooms.filter(({ kind, hidden }) => kind === "group" && !hidden);
   const bots = connection.chat.bots.filter(({ archivedAt }) => !archivedAt);
   const archived = connection.chat.bots.filter(({ archivedAt }) => archivedAt);
   const connected = connection.status === "connected";

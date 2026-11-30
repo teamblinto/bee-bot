@@ -57,6 +57,7 @@ const beeTools = [
   "create_routine",
   "create_goal",
   "update_goal",
+  "run_fork",
   "schedule_wakeup",
   "wait_until",
   "report_progress",

@@ -19,6 +19,7 @@ const GrantRow = z.object({
   source: WakeSource,
   attended: z.number().transform(Boolean),
   tainted: z.number().transform(Boolean),
+  fork: z.number().transform(Boolean),
 });
 const ChainRow = z.object({ turns: z.number(), startedAt: z.string() });
 const TreeRow = z.object({
@@ -70,6 +71,7 @@ const viaNames = [
   "follow_up",
   "progress",
   "meeting_action",
+  "fork",
 ] as const;
 export type Via = (typeof viaNames)[number];
 const vias = new Set<string>(viaNames);
@@ -97,6 +99,7 @@ export type TaskDelivery = {
 };
 
 export type Refused = { refused: "fan_out" };
+export const maxForks = 3;
 export type FollowUpKind = "ask" | "answer" | "rework" | "cancel";
 type FollowUpRefused = {
   refused: "not_found" | "not_party" | "wrong_state" | "not_reachable" | "awaiting_owner";
@@ -147,8 +150,8 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
   const selectHolds = db.prepare(`SELECT ${holds("?1")} AS held`);
   // A bot waiting on a timer keeps its slot; one waiting only on children doesn't.
   const selectBusy = db.prepare(
-    `SELECT 1 FROM tasks WHERE owner_bot_id = ?1 AND status = 'open'
-     UNION ALL SELECT 1 FROM runs WHERE bot_id = ?1 AND status IN ('Queued', 'Running')
+    `SELECT 1 FROM tasks WHERE owner_bot_id = ?1 AND status = 'open' AND fork = 0
+     UNION ALL SELECT 1 FROM runs WHERE bot_id = ?1 AND status IN ('Queued', 'Running') AND fork = 0
      UNION ALL SELECT 1 FROM tasks t WHERE owner_bot_id = ?1 AND status = 'waiting'
        AND ${holds("t.id")}
      UNION ALL SELECT 1 FROM tasks WHERE owner_bot_id = ?1 AND ${handedBack}`,
@@ -229,6 +232,7 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
     `UPDATE tasks SET owner_bot_id = ?, hop = ?, status = 'queued', pending_json = ?,
        updated_at = ?
      WHERE id = ? AND status IN ('queued', 'open') AND owner_bot_id = ? AND owner_bot_id <> ?
+       AND fork = 0
      RETURNING ${taskColumns}`,
   );
   const selectMine = db.prepare(
@@ -263,7 +267,7 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
     "SELECT w.attended FROM runs r JOIN wakes w ON w.id = r.wake_id WHERE r.id = ?",
   );
   const runPointSql = `SELECT r.bot_id AS botId, s.room_id AS roomId, r.chain_id AS chainId, r.hop,
-       r.depth, r.task_id AS taskId, w.source, w.attended, s.tainted
+       r.depth, r.task_id AS taskId, w.source, w.attended, s.tainted, r.fork
      FROM runs r JOIN scopes s ON s.id = r.scope_id JOIN wakes w ON w.id = r.wake_id
      WHERE r.id = ?`;
   const selectGrant = db.prepare(`${runPointSql} AND r.status = 'Running'`);
@@ -316,6 +320,24 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
      WHERE m.chain_id = ? AND m.author = 'human'`,
   );
   const selectInChain = db.prepare("SELECT DISTINCT bot_id AS id FROM runs WHERE chain_id = ?");
+  const countForks = db.prepare(
+    `SELECT COUNT(*) AS count FROM tasks WHERE owner_bot_id = ? AND fork = 1 AND status IN ${active}`,
+  );
+  // A fork's room has the fork's id, so its scope is found from the task alone.
+  const insertForkRoom = db.prepare(
+    `INSERT INTO rooms (id, kind, name, default_bot_id, hidden, created_at)
+     VALUES (?1, 'group', 'Fork', ?2, 1, ?3)`,
+  );
+  const insertForkScope = db.prepare("INSERT INTO scopes (id, room_id, bot_id) VALUES (?, ?, ?)");
+  const insertFork = db.prepare(
+    `INSERT INTO tasks (id, kind, chain_id, hop, depth, parent_run_id, requester_bot_id,
+       owner_bot_id, room_id, goal, status, delivery_key, parent_task_id, root_task_id, origin,
+       done_when, blocked_by_json, fork, created_at, updated_at)
+     VALUES (?1, 'delegate', ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, 'open', ?9, ?10, ?11, ?12, ?13, '[]',
+       1, ?14, ?14)
+     RETURNING ${taskColumns}`,
+  );
+  const selectBotName = db.prepare("SELECT name FROM bots WHERE id = ?");
 
   const getTask = (id: string) => {
     const row = selectTask.get(id);
@@ -331,12 +353,16 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
   const messageId = (via: Via) => `${via}:${NodeCrypto.randomUUID()}`;
 
   // A delegate or meeting action goes to the owner's DM, so the child starts from the task alone.
-  // A handoff stays in its room, where the new owner answers.
-  const ownerScope = (task: Pick<Task, "kind" | "ownerBotId" | "roomId">) =>
+  // A handoff stays in its room, where the new owner answers. A fork works in its own room.
+  const ownerScope = (
+    task: Pick<Task, "kind" | "ownerBotId" | "roomId"> & Partial<Pick<Task, "id" | "fork">>,
+  ) =>
     ScopeRow.safeParse(
-      task.kind === "delegate" || task.kind === "meeting_action"
-        ? selectDmScope.get(task.ownerBotId)
-        : selectRoomScope.get(task.roomId, task.ownerBotId),
+      task.fork && task.id
+        ? selectRoomScope.get(task.id, task.ownerBotId)
+        : task.kind === "delegate" || task.kind === "meeting_action"
+          ? selectDmScope.get(task.ownerBotId)
+          : selectRoomScope.get(task.roomId, task.ownerBotId),
     ).data;
 
   const parentAttended = (task: Task) =>
@@ -357,9 +383,11 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
 
   // The owner posts the outcome where the task was asked, and the requester wakes to read it. A
   // requester waiting on several children reads their results in one turn: each is posted as it
-  // ends, and only the last, or a failure, wakes it.
+  // ends, and only the last, or a failure, wakes it. A fork's result wakes it at once, since its
+  // parent may be waiting on sibling forks that run for much longer.
   function endWithResult(task: Task, status: EndStatus, body: string, attended: boolean) {
-    const resultId = messageId("result");
+    const { fork } = task;
+    const resultId = fork ? `fork:${task.id}:result` : messageId("result");
     const { chainId, hop, roomId, requesterBotId } = task;
     const now = new Date().toISOString();
     // A goal's child wakes its owner like a requester with no parent, and the goal stays waiting.
@@ -370,7 +398,7 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
     if (parent?.status === "waiting" && (status !== "done" || siblings === 0)) {
       const pending: Pending = {
         from: task.ownerBotId,
-        via: "result",
+        via: fork ? "fork" : "result",
         body,
         messageId: resultId,
         reason: "children_completed",
@@ -383,7 +411,8 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
     deliver.post({ id: resultId, roomId, botId: task.ownerBotId, body, chainId, hop, depth: 0 });
     changed(endTask.get(status, resultId, now, task.id));
     const batched = status === "done" && siblings > 0;
-    if (parent ? parent.status === "waiting" || parent.status === "queued" : batched) {
+    const held = parent ? parent.status === "waiting" || parent.status === "queued" : batched;
+    if (fork ? parent?.status === "queued" : held) {
       return;
     }
     const scope = ScopeRow.safeParse(selectRoomScope.get(roomId, requesterBotId)).data;
@@ -393,7 +422,7 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
         !parent &&
         Count.parse(countSiblings.get(task.parentTaskId, requesterBotId, chainId, task.id)).count >
           0;
-      const key = `${hadSiblings ? "children_completed" : "result"}:${task.id}`;
+      const key = `${hadSiblings && !fork ? "children_completed" : "result"}:${task.id}`;
       deliver.wake(scope.scopeId, key, attended, back);
     }
   }
@@ -648,6 +677,62 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
         return getTask(task.id) ?? task;
       }),
 
+    // A fork is a delegate to the bot itself, in a fresh hidden room so its session starts empty.
+    // The count and the insert share one write lock, so parallel calls can't pass the cap.
+    createFork: (input: {
+      runId: string;
+      botId: string;
+      goal: string;
+      doneWhen: string;
+      roomId: string;
+      parentTaskId: string | null;
+      chain: ChainPoint;
+      attended: boolean;
+    }) =>
+      transaction((): Task | { refused: "fork_limit" } => {
+        const { runId, botId, goal, doneWhen, chain } = input;
+        const digest = NodeCrypto.createHash("sha256").update(goal).digest("hex");
+        const deliveryKey = `${runId}:fork:${digest}`;
+        const existing = selectByKey.get(deliveryKey);
+        if (existing) {
+          return TaskRow.parse(existing);
+        }
+        if (Count.parse(countForks.get(botId)).count >= maxForks) {
+          return { refused: "fork_limit" };
+        }
+        const id = NodeCrypto.randomUUID();
+        const now = new Date().toISOString();
+        const parent = input.parentTaskId ? getTask(input.parentTaskId) : undefined;
+        const { source } = GrantRow.parse(selectRunPoint.get(runId));
+        const origin = source === "routine" ? "routine" : source === "wait" ? "wake" : "human";
+        insertForkRoom.run(id, botId, now);
+        const scopeId = NodeCrypto.randomUUID();
+        insertForkScope.run(scopeId, id, botId);
+        const task = changed(
+          insertFork.get(
+            id,
+            chain.chainId,
+            chain.hop,
+            chain.depth,
+            runId,
+            botId,
+            input.roomId,
+            goal,
+            deliveryKey,
+            parent?.id ?? null,
+            parent?.rootTaskId ?? id,
+            parent?.origin ?? origin,
+            doneWhen,
+            now,
+          ),
+        );
+        const { name } = BotRef.pick({ name: true }).parse(selectBotName.get(botId));
+        const body = `[Fork of yourself] You are a parallel copy of ${name}, started by your own run for one piece of work. Goal: ${goal}. Done when: ${doneWhen}. Other copies may be working in the same folder: write new files only under forks/${id}/. Your final reply is your result and goes back to your main thread. You can't start forks.`;
+        deliver.post({ id: `fork:${id}`, roomId: id, botId, body, ...chain });
+        deliver.wake(scopeId, `task:fork:${id}`, input.attended, chain);
+        return task;
+      }),
+
     activeChildren,
     holdsTask,
     isGoal,
@@ -819,7 +904,7 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
       roomId: string,
       via: Exclude<
         Via,
-        "delegate" | "handoff" | "result" | "message" | "follow_up" | "meeting_action"
+        "delegate" | "handoff" | "result" | "message" | "follow_up" | "meeting_action" | "fork"
       >,
       body: string,
     ) =>

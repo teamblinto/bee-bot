@@ -611,8 +611,7 @@ export function createSupervisor({
   function stopBot(botId: string) {
     store.continuations.stopContinuations(botId);
     onStopBot(botId);
-    const running = store.stopBot(botId);
-    if (running) {
+    for (const running of store.stopBot(botId)) {
       approvals.closeRun(running);
       turns.get(running)?.controller.abort("stop");
     }

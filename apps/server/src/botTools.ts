@@ -199,6 +199,17 @@ export const botTools = [
     inputSchema: schema({ task_id: text, note: text }),
   },
   {
+    name: "run_fork",
+    description:
+      "Starts a parallel copy of you for one piece of work, in a room of its own. Up to 3 at " +
+      "once. Returns a task id at once; end your turn, and its result arrives later as a new " +
+      "message.",
+    inputSchema: schema({
+      goal: text,
+      done_when: { type: "string", description: "What finished looks like" },
+    }),
+  },
+  {
     name: "share_file",
     description:
       "Attaches a file from your workspace to your reply, for the owner to download. Up to 50 MB.",
@@ -226,6 +237,7 @@ const Delegate = z.object({
     .refine((ids) => new Set(ids).size === ids.length)
     .optional(),
 });
+const RunFork = z.object({ goal: Body, done_when: z.string().trim().min(1).max(2000) });
 const Handoff = z.object({ to: z.string().trim().min(1), note: Body });
 const Ask = z.object({ question: Body });
 const FollowUp = z.object({
@@ -582,6 +594,38 @@ export function callBotTool(
         ? `${target.name} is busy; the task starts when they are free. ${endTurn}`
         : endTurn;
       return answer({ status: "delegated", task_id: task.id, to: target.name, queued, note });
+    }
+    case "run_fork": {
+      const { data } = RunFork.safeParse(args);
+      if (!data) {
+        return malformed(name);
+      }
+      if (grant.fork) {
+        return refused("turn_scope");
+      }
+      // Forks have their own cap, so they don't spend the run's fan-out.
+      const verdict = checkDelegation(limits, {
+        chain,
+        tasksInRun: 0,
+        now,
+        tree: grant.tree,
+      });
+      if (verdict.verdict === "refuse") {
+        return refused(verdict.reason);
+      }
+      const task = store.tasks.createFork({
+        runId: run.id,
+        botId: grant.botId,
+        goal: data.goal,
+        doneWhen: data.done_when,
+        roomId: grant.roomId,
+        parentTaskId: grant.taskId,
+        chain: { chainId: grant.chainId, hop: grant.hop, depth: grant.depth + 1 },
+        attended: grant.attended,
+      });
+      return "refused" in task
+        ? refused(task.refused)
+        : answer({ status: "forked", task_id: task.id, note: endTurn });
     }
     case "handoff": {
       const { data } = Handoff.safeParse(args);

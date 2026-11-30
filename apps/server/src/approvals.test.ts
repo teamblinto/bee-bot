@@ -274,6 +274,7 @@ describe("the MCP endpoint", () => {
       "schedule_wakeup",
       "wait_until",
       "report_progress",
+      "run_fork",
       "share_file",
     ];
     const browsing = [
