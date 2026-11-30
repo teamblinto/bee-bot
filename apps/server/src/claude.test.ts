@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import {
   boxTurnArgs,
   childEnv,
+  createClaudeQuick,
   createClaudeRunTurn,
   createClaudeSummarize,
   mcpServers,
@@ -420,6 +421,12 @@ describe("a turn", () => {
           "mcp__bee__read_bot_activity",
           "mcp__bee__ask_user",
           "mcp__bee__create_routine",
+          "mcp__bee__create_goal",
+          "mcp__bee__update_goal",
+          "mcp__bee__run_fork",
+          "mcp__bee__schedule_wakeup",
+          "mcp__bee__wait_until",
+          "mcp__bee__report_progress",
           "mcp__bee__share_file",
           "mcp__bee__follow_up",
           "mcp__bee__task_status",
@@ -1086,6 +1093,31 @@ describe("a project folder", () => {
     expect(NodeFS.readdirSync(project)).toEqual(name === "gone" ? [] : ["a-file"]);
     expect(NodeFS.existsSync(NodePath.join(dataDir, "bots"))).toBe(false);
   });
+});
+
+describe("createClaudeQuick", () => {
+  const quick = (scenario: string, timeoutMs = 60_000) =>
+    createClaudeQuick({
+      command: fakeCommand(scenario),
+      dataDir,
+      clock,
+      lane: () => "subscription",
+    })(
+      { system: "Answer in one word.", prompt: "Say noted.", timeoutMs },
+      new AbortController().signal,
+    );
+
+  it("quick passes its own system prompt and returns the raw text", async () => {
+    expect(await quick("success")).toBe("noted");
+    const args = spawns()[0]?.args ?? [];
+    expect(args[args.indexOf("--system-prompt") + 1]).toBe("Answer in one word.");
+    expect(args[args.indexOf("--tools") + 1]).toBe("");
+    expect(prompts()).toEqual([expect.stringContaining("Say noted.")]);
+  });
+
+  it("quick resolves undefined after its timeout", async () => {
+    expect(await quick("hang", 50)).toBeUndefined();
+  }, 15_000);
 });
 
 describe("createClaudeSummarize", () => {

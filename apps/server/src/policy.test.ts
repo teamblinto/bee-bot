@@ -6,6 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { initiatorOf } from "./audit.ts";
+import { botTools } from "./botTools.ts";
+import { ruleFor } from "./broker.ts";
 import { auditQuery } from "./policy.ts";
 import { type EventStore, migrate, migrations, openEventStore } from "./store.ts";
 
@@ -87,6 +89,37 @@ describe("broker taint", () => {
     expect(store.policy.check(run, "browser_click", { index: 1 }).kind).toBe("allow");
     db.prepare("UPDATE bots SET access = 'supervised' WHERE id = ?").run(bot.id);
     expect(store.policy.check(run, "browser_click", { index: 1 }).kind).toBe("approve");
+  });
+});
+
+describe("turn scope", () => {
+  const keyRun = (key: string) => {
+    const { run } = startRun();
+    db.prepare(
+      "UPDATE wakes SET idempotency_key = ? WHERE id = (SELECT wake_id FROM runs WHERE id = ?)",
+    ).run(key, run.id);
+    return run;
+  };
+  const turnScope = { kind: "deny", reason: "turn_scope" };
+
+  it("a nudge turn may use only follow_up, report_progress and ask_user", () => {
+    const run = keyRun(`message:nudge:${crypto.randomUUID()}:2026-11-23`);
+    expect(store.policy.check(run, "report_progress", {}).kind).toBe("allow");
+    expect(store.policy.check(run, "Bash", { command: "ls" })).toEqual(turnScope);
+    expect(store.policy.check(run, "delegate", {})).toEqual(turnScope);
+    expect(lastAudit()).toMatchObject({ status: "deny", reason: "turn_scope", tool: "delegate" });
+  });
+
+  it("a normal turn can fork, and a fork turn can't", () => {
+    store.setAccountConcurrency("fake", 2);
+    expect(store.policy.check(startRun().run, "run_fork", {}).kind).toBe("allow");
+    const run = keyRun(`task:fork:${crypto.randomUUID()}`);
+    expect(store.policy.check(run, "run_fork", {})).toEqual(turnScope);
+    expect(store.policy.check(run, "delegate", {}).kind).toBe("allow");
+  });
+
+  it("every bot tool has a rule, since the broker refuses unlisted tools", () => {
+    expect(botTools.map(({ name }) => name).filter((name) => !ruleFor(name))).toEqual([]);
   });
 });
 

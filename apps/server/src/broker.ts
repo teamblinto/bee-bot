@@ -47,12 +47,15 @@ const beeRules: Record<string, ToolRule> = {
   ask_user: { labels: noLegs },
   request_takeover: { labels: noLegs },
   delegate: { labels: legs("sideEffect") },
+  run_fork: { labels: legs("sideEffect") },
   handoff: { labels: legs("sideEffect") },
   follow_up: { labels: legs("sideEffect") },
   task_status: { labels: noLegs },
   // Another bot's words: the handler marks the session untrusted itself, with no grant needed.
   read_bot_activity: { labels: legs("readsPrivate") },
   create_routine: { labels: legs("sideEffect") },
+  create_goal: { labels: legs("sideEffect") },
+  update_goal: { labels: legs("sideEffect") },
   schedule_wakeup: { labels: legs("sideEffect") },
   wait_until: { labels: legs("sideEffect") },
   report_progress: { labels: legs("sideEffect") },
@@ -216,6 +219,25 @@ export const decide: Decide = (call, { access, manifest, session, attended }) =>
   }
   return { kind: "allow" };
 };
+
+export type TurnKind = "normal" | "nudge" | "prep" | "fork";
+
+export function turnKind(wakeKey: string): TurnKind {
+  const kind = /^(?:message:|task:)?(nudge|prep|fork):/.exec(wakeKey)?.[1];
+  return kind === "nudge" || kind === "prep" || kind === "fork" ? kind : "normal";
+}
+
+const turnTools: Record<"nudge" | "prep", ReadonlySet<string>> = {
+  nudge: new Set(["follow_up", "report_progress", "ask_user"]),
+  prep: new Set(["memory_search", "memory_get", "task_status"]),
+};
+
+export function turnAllows(kind: TurnKind, tool: string) {
+  if (kind === "normal") {
+    return true;
+  }
+  return kind === "fork" ? tool !== "run_fork" : turnTools[kind].has(tool);
+}
 
 // Default deny: a tool missing from the table is refused. A connector's tool brings its own rule.
 export function decideTool(

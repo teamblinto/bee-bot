@@ -33,6 +33,7 @@ import {
   type EngineChoice,
   killTree,
   personaText,
+  type Quick,
   type RunTurn,
   spawnMissing,
   type Steer,
@@ -69,6 +70,9 @@ const beeTools = [
   "read_bot_activity",
   "ask_user",
   "create_routine",
+  "create_goal",
+  "update_goal",
+  "run_fork",
   "schedule_wakeup",
   "wait_until",
   "report_progress",
@@ -1054,8 +1058,8 @@ const usageArgs = [
 
 const summaryTimeoutMs = 60_000;
 
-// No tools, settings or session: the personality is only text to describe.
-const summaryArgs = [
+// No tools, settings or session: the prompt is only text to answer.
+const quickArgs = [
   "-p",
   "--output-format",
   "stream-json",
@@ -1071,33 +1075,36 @@ const summaryArgs = [
   "",
   "--no-session-persistence",
   "--system-prompt",
-  summaryInstructions,
 ];
 
 const ignore = () => {};
 
 // Runs behind a turn's gate, so it never spends a login the account's lane doesn't use.
-export function createClaudeSummarize({
+export function createClaudeQuick({
   command,
   dataDir,
   clock = createAwakeClock(),
   lane,
-}: Options & { lane: () => EngineLane }): Summarize {
-  return async (bot, signal) => {
+}: Options & { lane: () => EngineLane }): Quick {
+  return async (ask, signal) => {
     if (signal.aborted) {
       return undefined;
     }
     const controller = new AbortController();
     const stop = () => controller.abort();
     signal.addEventListener("abort", stop, { once: true });
-    const timeout = awakeTimeout(clock, summaryTimeoutMs, stop);
+    const timeout = awakeTimeout(clock, ask.timeoutMs, stop);
     try {
       const outcome = await runProcess({
         start: () =>
-          spawnHost(command, summaryArgs, { cwd: dataDir, env: childEnv(), stderr: true }),
+          spawnHost(command, [...quickArgs, ask.system], {
+            cwd: dataDir,
+            env: childEnv(),
+            stderr: true,
+          }),
         clock,
         cwd: dataDir,
-        prompt: summaryPrompt(bot),
+        prompt: ask.prompt,
         lane: lane(),
         signal: controller.signal,
         onDelta: ignore,
@@ -1107,13 +1114,22 @@ export function createClaudeSummarize({
         onRateLimit: ignore,
         onDelivered: ignore,
       });
-      return outcome !== "in_use" && outcome.kind === "completed"
-        ? cleanSummary(outcome.text)
-        : undefined;
+      return outcome !== "in_use" && outcome.kind === "completed" ? outcome.text : undefined;
     } finally {
       timeout.cancel();
       signal.removeEventListener("abort", stop);
     }
+  };
+}
+
+export function createClaudeSummarize(options: Options & { lane: () => EngineLane }): Summarize {
+  const quick = createClaudeQuick(options);
+  return async (bot, signal) => {
+    const text = await quick(
+      { system: summaryInstructions, prompt: summaryPrompt(bot), timeoutMs: summaryTimeoutMs },
+      signal,
+    );
+    return text === undefined ? undefined : cleanSummary(text);
   };
 }
 

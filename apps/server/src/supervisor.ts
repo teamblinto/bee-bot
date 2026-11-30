@@ -19,7 +19,8 @@ import { type AwakeClock, createAwakeClock, createWatchdog } from "./watchdog.ts
 
 const defaultTurnTimeoutMs = 10 * 60_000;
 const defaultSilenceMs = 5 * 60_000;
-const tickMs = 1000;
+const observeMs = 1000;
+const maxIdleMs = 15_000;
 const minBlockMs = 1000;
 const maxBlockMs = 24 * 60 * 60_000;
 const deltaBatchMs = 50;
@@ -174,6 +175,9 @@ export function createSupervisor({
     }
   >();
   let closing = false;
+  let pumping = false;
+  let dirty = false;
+  let timer: NodeJS.Timeout | undefined;
 
   store.recover(bootId, (run, at) => {
     const unsettledEffects = store.effects.settleRunEffects(run.id, "uncertain").length;
@@ -287,7 +291,13 @@ export function createSupervisor({
     const token = approvals.openRun(run.id, launch.botId, { attended, plan });
     const gate = approvals.authenticate(token);
     const tools = new Map<string, ChatMessage["tools"][number]>();
-    const deltas = batchDeltas((text) => onDelta(run.id, text));
+    // A fork's room is hidden, so its stream has nowhere to show.
+    const shown = !run.fork;
+    const deltas = batchDeltas((text) => {
+      if (shown) {
+        onDelta(run.id, text);
+      }
+    });
     const watchdog = createWatchdog(clock, silenceMs);
     const effects = new Map<string, string>();
     // Awake time only: a timer that fires on wake re-arms for whatever the sleep didn't use.
@@ -396,7 +406,9 @@ export function createSupervisor({
               }
             }
           }
-          onToolStart(run.id, tool);
+          if (shown) {
+            onToolStart(run.id, tool);
+          }
         },
         onToolEnd: (id, failed, cutOff = false) => {
           deltas.flush();
@@ -406,12 +418,16 @@ export function createSupervisor({
           if (known) {
             known.failed = failed;
           }
-          onToolEnd(run.id, id, failed);
+          if (shown) {
+            onToolEnd(run.id, id, failed);
+          }
         },
         onThinking: (state) => {
           deltas.flush();
           watchdog.touch();
-          onThinking(run.id, state);
+          if (shown) {
+            onThinking(run.id, state);
+          }
         },
         onRateLimit: (updates) => {
           try {
@@ -544,13 +560,14 @@ export function createSupervisor({
     if (closing) {
       return;
     }
+    pumping = true;
+    dirty = false;
     const now = new Date().toISOString();
     try {
       store.clearExpiredBlocks(now);
-      store.fireDueRoutines(
-        now,
-        (botId) => boxesReady() && store.getBot(botId)?.boundary === "box",
-      );
+      const runsItself = (botId: string) => boxesReady() && store.getBot(botId)?.boundary === "box";
+      store.fireDueRoutines(now, runsItself);
+      store.fireNudges(now, runsItself);
       store.meetings.tick(now, attended());
       waits.tick(now);
       store.continuations.expireContinuations();
@@ -560,13 +577,6 @@ export function createSupervisor({
           settleWake(wake, now);
         } catch (error) {
           console.error(`beebotd: wake ${wake.id} failed`, error);
-        }
-      }
-      for (const [runId, { steer }] of turns) {
-        try {
-          steer();
-        } catch (error) {
-          console.error(`beebotd: steer of run ${runId} failed`, error);
         }
       }
       for (const run of store.queuedRuns()) {
@@ -579,14 +589,41 @@ export function createSupervisor({
       outbox.drain(now);
     } catch (error) {
       console.error(error);
+    } finally {
+      pumping = false;
+    }
+    try {
+      const due = store.nextDueAt(new Date().toISOString());
+      const delay =
+        due === null ? maxIdleMs : Math.min(Math.max(Date.parse(due) - Date.now(), 0), maxIdleMs);
+      schedule(dirty ? Math.min(delay, observeMs) : delay);
+    } catch (error) {
+      console.error(error);
+      schedule(maxIdleMs);
     }
   }
+
+  function schedule(ms: number) {
+    clearTimeout(timer);
+    timer = setTimeout(pump, ms);
+    timer.unref();
+  }
+
+  // A write from inside the pump brings its next run within a second, not at once, so a pump that
+  // always writes can't loop hot.
+  store.onEvent(() => {
+    if (pumping) {
+      dirty = true;
+    } else if (!closing) {
+      schedule(0);
+    }
+  });
+  schedule(0);
 
   function stopBot(botId: string) {
     store.continuations.stopContinuations(botId);
     onStopBot(botId);
-    const running = store.stopBot(botId);
-    if (running) {
+    for (const running of store.stopBot(botId)) {
       approvals.closeRun(running);
       turns.get(running)?.controller.abort("stop");
     }
@@ -614,22 +651,31 @@ export function createSupervisor({
     }
   }
 
-  const ticker = setInterval(() => {
+  // The awake clock reads a gap over 15 s as sleep, so it is observed more often than that.
+  const observer = setInterval(() => {
     clock.observe();
     watch();
-    pump();
-  }, tickMs);
-  ticker.unref();
+    for (const [runId, { steer }] of turns) {
+      try {
+        steer();
+      } catch (error) {
+        console.error(`beebotd: steer of run ${runId} failed`, error);
+      }
+    }
+  }, observeMs);
+  observer.unref();
 
   return {
     pump,
     stopBot,
     syncClocks,
     // Every chain ends here: parked runs and active tasks too, so nothing wakes back up after. Tasks
-    // go first, or a run's end would open the next queued one.
+    // go first, or a run's end would open the next queued one. A standing goal waits on.
     stopAll: () => {
       for (const task of store.tasks.activeTasks()) {
-        store.tasks.finishTask(task.id, "cancelled");
+        if (!store.tasks.isGoal(task.id)) {
+          store.tasks.finishTask(task.id, "cancelled");
+        }
       }
       store.waits.cancelWaits(null);
       for (const botId of store.botIds()) {
@@ -666,7 +712,8 @@ export function createSupervisor({
     },
     close: async () => {
       closing = true;
-      clearInterval(ticker);
+      clearInterval(observer);
+      clearTimeout(timer);
       const ending = [...turns.values()];
       for (const { controller } of ending) {
         controller.abort("shutdown");

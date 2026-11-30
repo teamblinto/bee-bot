@@ -10,6 +10,7 @@ import type { StoreTx } from "./store.ts";
 
 const RoomRow = Room.omit({ members: true, held: true, heldUntil: true }).extend({
   limits: z.string().transform((json) => LimitOverrides.catch({}).parse(JSON.parse(json))),
+  hidden: z.number().transform(Boolean),
   ringUntil: z.string().nullable(),
   escalations: z.number(),
 });
@@ -31,7 +32,7 @@ export function openRooms(
 ) {
   const roomColumns = `r.id, r.kind, r.name, r.default_bot_id AS defaultBotId,
     r.created_at AS createdAt, r.responder_mode AS responderMode, r.lead_bot_id AS leadBotId,
-    r.bulletin, r.limits_json AS limits, rr.ring_until AS ringUntil,
+    r.bulletin, r.limits_json AS limits, r.hidden, rr.ring_until AS ringUntil,
     COALESCE(rr.escalations, 0) AS escalations
     FROM rooms r LEFT JOIN room_rounds rr ON rr.room_id = r.id`;
   const selectRoom = db.prepare(`SELECT ${roomColumns} WHERE r.id = ?`);

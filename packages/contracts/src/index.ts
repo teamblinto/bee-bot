@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const protocolVersion = 45;
+export const protocolVersion = 46;
 
 // Restarting can't fix these, so the desktop supervisor gives up on them.
 export const noRestartExitCodes = {
@@ -805,6 +805,17 @@ const RoutineName = z.string().trim().min(1).max(80);
 const RoomName = z.string().trim().min(1).max(80);
 const maxRoomMembers = 12;
 
+export const MeetingTemplate = z.object({
+  roomId: z.string(),
+  title: z.string().trim().min(1).max(200),
+  participants: z.array(z.string()).min(1).max(12),
+  agenda: z.array(z.string().trim().min(1).max(200)).min(1).max(10),
+  timeboxMin: z.number().int().min(5).max(240),
+  maxRoundsPerItem: z.number().int().min(1).max(3).default(2),
+  prepMinutes: z.number().int().min(5).max(120).nullable(),
+});
+export type MeetingTemplate = z.infer<typeof MeetingTemplate>;
+
 export const Routine = z.object({
   id: z.string(),
   botId: z.string(),
@@ -824,6 +835,10 @@ export const Routine = z.object({
   lastTickAt: z.string().nullable(),
   lastAttemptAt: z.string().nullable(),
   createdAt: z.string(),
+  approvedAt: z.string().nullable(),
+  // The goal task this routine fires for.
+  taskId: z.string().nullable(),
+  meeting: MeetingTemplate.nullable(),
 });
 export type Routine = z.infer<typeof Routine>;
 
@@ -928,7 +943,7 @@ export const limitDefaults: Limits = {
 
 export const limitCeilings: Limits = { ...limitDefaults, hop: 4, depth: 4 };
 
-export const ResponderMode = z.enum(["mentions", "default", "everyone_optional", "lead"]);
+export const ResponderMode = z.enum(["mentions", "default", "everyone_optional", "lead", "auto"]);
 export type ResponderMode = z.infer<typeof ResponderMode>;
 
 export const Room = z.object({
@@ -949,6 +964,7 @@ export const Room = z.object({
   // Bots stay quiet until `heldUntil`, or for escalation until a human posts.
   held: z.enum(["ring", "escalation"]).nullable(),
   heldUntil: z.string().nullable(),
+  hidden: z.boolean(),
 });
 export type Room = z.infer<typeof Room>;
 
@@ -973,7 +989,8 @@ export const Task = z.object({
   chainId: z.string(),
   hop: z.number(),
   depth: z.number(),
-  parentRunId: z.string(),
+  // Null for a goal the owner set.
+  parentRunId: z.string().nullable(),
   requesterBotId: z.string(),
   ownerBotId: z.string(),
   roomId: z.string(),
@@ -997,6 +1014,7 @@ export const Task = z.object({
   needsApproval: NeedsApproval.nullable(),
   progressAt: z.string().nullable(),
   blockedBy: z.array(z.string()),
+  fork: z.boolean(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -1572,6 +1590,23 @@ export const Command = z.discriminatedUnion("type", [
   z.object({ type: z.literal("create-routine"), botId: z.uuid(), ...routineFields }),
   z.object({ type: z.literal("update-routine"), routineId: z.uuid(), ...routineFields }),
   z.object({ type: z.literal("delete-routine"), routineId: z.uuid() }),
+  z.object({
+    type: z.literal("create-goal"),
+    botId: z.uuid(),
+    title: RoutineName,
+    successCriteria: z.string().trim().max(2000).nullable(),
+    cron: routineFields.cron,
+    timezone: routineFields.timezone,
+  }),
+  z.object({
+    type: z.literal("update-goal"),
+    goalId: z.string(),
+    title: RoutineName.optional(),
+    successCriteria: z.string().trim().max(2000).nullable().optional(),
+    cron: routineFields.cron.optional(),
+    timezone: routineFields.timezone.optional(),
+    status: z.enum(["active", "paused", "done", "cancelled"]).optional(),
+  }),
   z.object({ type: z.literal("start-firing"), firingId: z.uuid() }),
   // Exactly one of the two: SKILL.md pasted, or a folder on this computer to copy in.
   z.object({

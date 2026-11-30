@@ -32,6 +32,7 @@ const task: Task = {
   progressAt: null,
   needsApproval: null,
   blockedBy: [],
+  fork: false,
   createdAt: "2026-11-23T00:00:00.000Z",
   updatedAt: "2026-11-23T00:00:00.000Z",
 };

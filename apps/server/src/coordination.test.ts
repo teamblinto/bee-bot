@@ -304,6 +304,46 @@ describe("the task_tree migration", () => {
   });
 });
 
+describe("the advanced_autonomy migration", () => {
+  it("lets a bot's main run and two fork runs be active, but not two main runs", () => {
+    store = openEventStore(dataDir);
+    const ada = store.createBot({ name: "Ada", personality: "", engineAccountId: "fake" });
+    const db = new DatabaseSync(dbPath());
+    db.exec("PRAGMA foreign_keys = OFF");
+    const run = (id: string, scope: string, fork: number) =>
+      db.exec(`INSERT INTO rooms (id, default_bot_id, created_at) VALUES ('${scope}', '${ada.id}', 'then')
+          ON CONFLICT DO NOTHING;
+        INSERT INTO scopes (id, room_id, bot_id) VALUES ('${scope}', '${scope}', '${ada.id}')
+          ON CONFLICT DO NOTHING;
+        INSERT INTO wakes (id, bot_id, scope_id, idempotency_key, attended, status, created_at)
+          VALUES ('${id}', '${ada.id}', '${scope}', 'message:${id}', 1, 'done', 'then');
+        INSERT INTO runs (id, bot_id, scope_id, wake_id, engine_account_id, status, fork, created_at)
+          VALUES ('${id}', '${ada.id}', '${scope}', '${id}', 'fake', 'Queued', ${fork}, 'then');`);
+    try {
+      expect(() => {
+        run("main", "s1", 0);
+        run("fork1", "s2", 1);
+        run("fork2", "s3", 1);
+      }).not.toThrow();
+      expect(() => run("main2", "s4", 0)).toThrow(/UNIQUE/);
+    } finally {
+      db.close();
+    }
+
+    store.createRoutine({
+      botId: ada.id,
+      name: "Daily",
+      prompt: "Go",
+      cron: "0 9 * * *",
+      timezone: "UTC",
+      enabled: true,
+      skipIfLaterMins: null,
+    });
+    expect(store.state().routines[0]).toMatchObject({ taskId: null, meeting: null });
+    expect(store.state().routines[0]?.approvedAt).toEqual(expect.any(String));
+  });
+});
+
 describe("task queue", () => {
   const dueWake = (botId: string) => {
     const wake = open()

@@ -32,6 +32,7 @@ const activityChars = 8000;
 const activityLineChars = 500;
 const maxWakeMinutes = 30 * 24 * 60;
 const maxWaitMinutes = 24 * 60;
+const goalStatuses = ["active", "paused", "done", "cancelled"] as const;
 const waitKinds = ["task_done", "bot_idle", "url_status", "url_changes", "file_exists"] as const;
 const schema = (properties: Record<string, object>, required = Object.keys(properties)) => ({
   type: "object",
@@ -118,6 +119,38 @@ export const botTools = [
     inputSchema: schema({ name: text, prompt: text, cron: text, timezone: text }),
   },
   {
+    name: "create_goal",
+    description:
+      "Sets a standing goal you own, with a scheduled check on it. Each check wakes you to take " +
+      "the next step. A cron needs 15 minutes between runs.",
+    inputSchema: schema(
+      {
+        title: text,
+        success_criteria: { type: "string", description: "What reaching the goal looks like" },
+        cron: text,
+        timezone: text,
+      },
+      ["title", "cron", "timezone"],
+    ),
+  },
+  {
+    name: "update_goal",
+    description:
+      "Changes a goal you own. status: active, paused, done or cancelled; done and cancelled " +
+      "end it for good.",
+    inputSchema: schema(
+      {
+        goal_id: text,
+        title: text,
+        success_criteria: text,
+        cron: text,
+        timezone: text,
+        status: { type: "string", enum: goalStatuses },
+      },
+      ["goal_id"],
+    ),
+  },
+  {
     name: "schedule_wakeup",
     description:
       "Wakes you once, later, with your note. Give `at` (ISO time) or `in_minutes`, not both. End " +
@@ -166,6 +199,17 @@ export const botTools = [
     inputSchema: schema({ task_id: text, note: text }),
   },
   {
+    name: "run_fork",
+    description:
+      "Starts a parallel copy of you for one piece of work, in a room of its own. Up to 3 at " +
+      "once. Returns a task id at once; end your turn, and its result arrives later as a new " +
+      "message.",
+    inputSchema: schema({
+      goal: text,
+      done_when: { type: "string", description: "What finished looks like" },
+    }),
+  },
+  {
     name: "share_file",
     description:
       "Attaches a file from your workspace to your reply, for the owner to download. Up to 50 MB.",
@@ -193,6 +237,7 @@ const Delegate = z.object({
     .refine((ids) => new Set(ids).size === ids.length)
     .optional(),
 });
+const RunFork = z.object({ goal: Body, done_when: z.string().trim().min(1).max(2000) });
 const Handoff = z.object({ to: z.string().trim().min(1), note: Body });
 const Ask = z.object({ question: Body });
 const FollowUp = z.object({
@@ -211,6 +256,23 @@ const CreateRoutine = z.object({
   prompt: Routine.shape.prompt,
   cron: z.string().trim().min(1).max(100),
   timezone: z.string().trim().min(1).max(100),
+});
+const Cron = CreateRoutine.shape.cron;
+const Timezone = CreateRoutine.shape.timezone;
+const Criteria = z.string().trim().min(1).max(2000);
+const CreateGoal = z.object({
+  title: Routine.shape.name,
+  success_criteria: Criteria.optional(),
+  cron: Cron,
+  timezone: Timezone,
+});
+const UpdateGoal = z.object({
+  goal_id: z.string().trim().min(1),
+  title: Routine.shape.name.optional(),
+  success_criteria: Criteria.optional(),
+  cron: Cron.optional(),
+  timezone: Timezone.optional(),
+  status: z.enum(goalStatuses).optional(),
 });
 
 const ScheduleWakeup = z
@@ -428,6 +490,10 @@ export function callBotTool(
       if (!data) {
         return malformed(name);
       }
+      // The owner can't see a fork's room, so a question there would never be answered.
+      if (grant.fork) {
+        return refused("turn_scope");
+      }
       const messageId = store.tasks.postFrom(from, grant.roomId, "question", data.question);
       if (!messageId) {
         return refused("not_in_room");
@@ -532,6 +598,38 @@ export function callBotTool(
         ? `${target.name} is busy; the task starts when they are free. ${endTurn}`
         : endTurn;
       return answer({ status: "delegated", task_id: task.id, to: target.name, queued, note });
+    }
+    case "run_fork": {
+      const { data } = RunFork.safeParse(args);
+      if (!data) {
+        return malformed(name);
+      }
+      if (grant.fork) {
+        return refused("turn_scope");
+      }
+      // Forks have their own cap, so they don't spend the run's fan-out.
+      const verdict = checkDelegation(limits, {
+        chain,
+        tasksInRun: 0,
+        now,
+        tree: grant.tree,
+      });
+      if (verdict.verdict === "refuse") {
+        return refused(verdict.reason);
+      }
+      const task = store.tasks.createFork({
+        runId: run.id,
+        botId: grant.botId,
+        goal: data.goal,
+        doneWhen: data.done_when,
+        roomId: grant.roomId,
+        parentTaskId: grant.taskId,
+        chain: { chainId: grant.chainId, hop: grant.hop, depth: grant.depth + 1 },
+        attended: grant.attended,
+      });
+      return "refused" in task
+        ? refused(task.refused)
+        : answer({ status: "forked", task_id: task.id, note: endTurn });
     }
     case "handoff": {
       const { data } = Handoff.safeParse(args);
@@ -672,6 +770,76 @@ export function callBotTool(
             reason: verdict.verdict === "refuse" ? verdict.reason : null,
             note: "It stays off until the owner turns it on.",
           });
+    }
+    case "create_goal": {
+      const { data } = CreateGoal.safeParse(args);
+      if (!data) {
+        return malformed(name);
+      }
+      const problem = scheduleProblem(data, now);
+      if (problem) {
+        return refused(problem);
+      }
+      const verdict = checkRoutineCreate({ source: grant.source });
+      const { task, routine } = store.createGoal({
+        botId: grant.botId,
+        title: data.title,
+        successCriteria: data.success_criteria ?? null,
+        cron: data.cron,
+        timezone: data.timezone,
+        createdByRunId: run.id,
+        approved: verdict.verdict === "allow",
+      });
+      return routine.approvedAt
+        ? answer({ status: "created", goal_id: task.id, next_check_at: routine.nextFireAt })
+        : answer({
+            status: "awaiting_approval",
+            goal_id: task.id,
+            note: "Its checks stay off until the owner turns them on.",
+          });
+    }
+    case "update_goal": {
+      const { data } = UpdateGoal.safeParse(args);
+      if (!data) {
+        return malformed(name);
+      }
+      const current = store.getGoal(data.goal_id);
+      if (!current) {
+        return refused("not_found");
+      }
+      if (current.task.ownerBotId !== grant.botId) {
+        return refused("not_allowed");
+      }
+      if (data.cron !== undefined || data.timezone !== undefined) {
+        const schedule = {
+          cron: data.cron ?? current.routine.cron ?? "",
+          timezone: data.timezone ?? current.routine.timezone,
+        };
+        const problem = scheduleProblem(schedule, now);
+        if (problem) {
+          return refused(problem);
+        }
+        if (checkRoutineCreate({ source: grant.source }).verdict === "refuse") {
+          return refused("needs_owner");
+        }
+      }
+      const updated = store.updateGoal({
+        goalId: data.goal_id,
+        title: data.title,
+        successCriteria: data.success_criteria,
+        cron: data.cron,
+        timezone: data.timezone,
+        status: data.status,
+      });
+      if (typeof updated === "string") {
+        return refused(updated);
+      }
+      return answer({
+        status: "updated",
+        goal_id: updated.task.id,
+        goal_status: updated.task.status,
+        checks_on: updated.routine.enabled,
+      });
     }
     case "schedule_wakeup": {
       const { data } = ScheduleWakeup.safeParse(args);

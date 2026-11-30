@@ -8,6 +8,7 @@ import {
   type PolicyContext,
   type ToolLabels,
   toolRules,
+  turnKind,
   withLegs,
 } from "./broker.ts";
 
@@ -25,6 +26,16 @@ const labels = (a: boolean, b: boolean, c: boolean): ToolLabels => ({
   sideEffect: c,
 });
 const call = (tool: string, l: ToolLabels) => ({ ...ids, tool, labels: l });
+
+describe("turn kind", () => {
+  it("reads the kind from a wake key with or without its message or task prefix", () => {
+    expect(turnKind("prep:m1:b1")).toBe("prep");
+    expect(turnKind("message:nudge:b1:2026-11-23")).toBe("nudge");
+    expect(turnKind("task:fork:t1")).toBe("fork");
+    expect(turnKind("message:abc")).toBe("normal");
+    expect(turnKind("routine:fork:x")).toBe("normal");
+  });
+});
 
 describe("rule table", () => {
   it("refuses a tool it has no rule for", () => {

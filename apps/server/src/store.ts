@@ -18,6 +18,7 @@ import {
   LimitOverrides,
   type LimitRefusal,
   maxAvatarSeed,
+  MeetingTemplate,
   mentionKey,
   MemoryItem,
   memoryRequest,
@@ -44,6 +45,7 @@ import { openTakeovers } from "./takeovers.ts";
 import { openTeamRequests } from "./teamRequests.ts";
 import { openEffects } from "./effects.ts";
 import { openEgress } from "./egress.ts";
+import { nudgeFrame, responsibilityFrame } from "./goals.ts";
 import { type BotLaunch, workingFolder } from "./engine.ts";
 import { openIngest } from "./ingest.ts";
 import {
@@ -58,7 +60,7 @@ import {
 import { parseManifest } from "./broker.ts";
 import { openPolicy } from "./policy.ts";
 import { outwardTool, type RecoveryVerdict } from "./recovery.ts";
-import { type MeetingDelivery, openMeetings } from "./meetings.ts";
+import { hardStopMs, type MeetingDelivery, openGraceMs, openMeetings } from "./meetings.ts";
 import { openRooms } from "./rooms.ts";
 import { inboxTarget, skillsTarget as boxSkillsDir } from "@beebot/boxd/protocol";
 import { openSkills, skillsDir } from "./skills.ts";
@@ -66,7 +68,7 @@ import { openConnectors, reservedSlug, slugFrom } from "./connectors.ts";
 import { isNoResponse, noResponse, route } from "./routing.ts";
 import { type ChainPoint, inboundText, openTasks } from "./tasks.ts";
 import { openWaits } from "./waits.ts";
-import { attemptOutcome, slotOutcome, staggerMs } from "./routinePolicy.ts";
+import { attemptOutcome, ownerAwayMs, slotOutcome, staggerMs } from "./routinePolicy.ts";
 import { dueSlot, nextSlot } from "./routines.ts";
 import { mergeWindows, type UsageProbe, type WindowUpdate } from "./usage.ts";
 import { apiKeyName, openVaultEntries } from "./vault.ts";
@@ -1089,6 +1091,22 @@ export const migrations: Array<{
     CREATE UNIQUE INDEX meeting_positions_one_per_bot ON meeting_records (proposal_id, owner_bot_id)
       WHERE kind = 'position';`,
   },
+  {
+    name: "advanced_autonomy",
+    sql: `ALTER TABLE routines ADD COLUMN task_id TEXT REFERENCES tasks (id);
+    ALTER TABLE routines ADD COLUMN meeting_json TEXT;
+    CREATE INDEX routines_by_task ON routines (task_id) WHERE task_id IS NOT NULL;
+    ALTER TABLE rooms ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE tasks ADD COLUMN fork INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE runs ADD COLUMN fork INTEGER NOT NULL DEFAULT 0;
+    DROP INDEX runs_one_active_per_bot;
+    CREATE UNIQUE INDEX runs_one_active_per_bot ON runs (bot_id)
+      WHERE status IN ('Queued', 'Running') AND fork = 0;
+    CREATE UNIQUE INDEX runs_one_active_per_scope ON runs (scope_id)
+      WHERE status IN ('Queued', 'Running');
+    ALTER TABLE meetings ADD COLUMN prep_minutes INTEGER;
+    ALTER TABLE meetings ADD COLUMN prep_sent_at TEXT;`,
+  },
 ];
 
 const Migration = z.object({ id: z.number(), name: z.string() });
@@ -1168,13 +1186,24 @@ const WakeRow = z.object({
 });
 export type Wake = z.infer<typeof WakeRow>;
 const RoutineRow = Routine.omit({ staggerMs: true })
-  .extend({ enabled: z.number().transform(Boolean) })
+  .extend({
+    enabled: z.number().transform(Boolean),
+    meeting: z
+      .string()
+      .nullable()
+      .transform((json) =>
+        MeetingTemplate.nullable().parse(json === null ? null : JSON.parse(json)),
+      ),
+  })
   .transform((routine) => ({
     ...routine,
     staggerMs: routine.kind === "once" ? 0 : staggerMs(routine.id),
   }));
 const SetupFailures = z.object({ setupFailures: z.number() });
 const LastActivity = z.object({ at: z.string().nullable() });
+const MeetingTimes = z.array(
+  z.object({ status: z.string(), scheduledAt: z.string(), endsAt: z.string().nullable() }),
+);
 
 export type ClaimedRun = {
   id: string;
@@ -1184,6 +1213,7 @@ export type ClaimedRun = {
   inbox: InboxFile[];
   sessionId: string;
   resume: boolean;
+  fork: boolean;
   launch: BotLaunch;
 };
 
@@ -1576,16 +1606,21 @@ export function openEventStore(dataDir: string) {
     `SELECT m.author, m.body, b.name, m.created_at AS createdAt FROM messages m
      LEFT JOIN bots b ON b.id = m.bot_id WHERE m.room_id = ? ORDER BY m.event_seq DESC LIMIT ?`,
   );
-  // The sender's latest run is the one posting: a reply, a send, a delegation or a result.
+  // A fork's result comes from the fork's run. Anything else comes from the main lane's latest
+  // run, or from a running fork, which posts through its tools.
   const taintFromSender = db.prepare(
-    `UPDATE messages SET tainted = 1 WHERE id = ? AND EXISTS (
+    `UPDATE messages SET tainted = 1 WHERE id = ?1 AND EXISTS (
        SELECT 1 FROM runs r JOIN scopes s ON s.id = r.scope_id
-       WHERE r.id = (SELECT id FROM runs WHERE bot_id = ? ORDER BY rowid DESC LIMIT 1)
-         AND s.tainted = 1)`,
+       WHERE s.tainted = 1 AND CASE WHEN ?1 LIKE 'fork:%:result'
+         THEN r.id = (SELECT id FROM runs WHERE fork = 1
+           AND task_id = substr(?1, 6, length(?1) - 12) ORDER BY rowid DESC LIMIT 1)
+         ELSE r.id = (SELECT id FROM runs WHERE bot_id = ?2 AND fork = 0
+             ORDER BY rowid DESC LIMIT 1)
+           OR (r.bot_id = ?2 AND r.fork = 1 AND r.status = 'Running') END)`,
   );
   const selectTaintedInput = db.prepare(
     `SELECT 1 FROM messages WHERE room_id = ? AND event_seq > ? AND event_seq <= ?
-       AND author = 'bot' AND bot_id <> ? AND tainted = 1 LIMIT 1`,
+       AND author = 'bot' AND (bot_id <> ? OR id LIKE 'fork:%') AND tainted = 1 LIMIT 1`,
   );
   // A tainted bot's text is untrusted input: leg A, and the memory gate's flag.
   const taintScope = db.prepare("UPDATE scopes SET tainted = 1, legs_untrusted = 1 WHERE id = ?");
@@ -1595,13 +1630,14 @@ export function openEventStore(dataDir: string) {
   const heldLegs = (scopeId: string) =>
     z.object({ untrusted: z.number(), private: z.number() }).parse(selectHeldLegs.get(scopeId));
   const holdPrivate = db.prepare("UPDATE scopes SET legs_private = 1 WHERE id = ?");
-  // A scope's input is every message in its room but its own bot's. Bot rows from before bot_id
-  // are the scope's own bot.
+  // A scope's input is every message in its room but its own bot's, apart from a fork's goal and
+  // result, which its own copy wrote. Bot rows from before bot_id are the scope's own bot.
   const inputColumns = `m.id, m.body, m.event_seq AS seq, m.author, m.bot_id AS botId, b.name,
     m.chain_id AS chainId, m.hop, m.mentions, ${attachmentsOf("m.id")}`;
   const selectInput = db.prepare(
     `SELECT ${inputColumns} FROM messages m LEFT JOIN bots b ON b.id = m.bot_id
-     WHERE m.room_id = ? AND m.event_seq > ? AND (m.author = 'human' OR m.bot_id <> ?)
+     WHERE m.room_id = ? AND m.event_seq > ?
+       AND (m.author = 'human' OR m.bot_id <> ? OR m.id LIKE 'fork:%')
      ORDER BY m.event_seq`,
   );
   const selectRoomLines = db.prepare(
@@ -1691,6 +1727,21 @@ export function openEventStore(dataDir: string) {
   const cancelPendingWakes = db.prepare(
     "UPDATE wakes SET status = 'done' WHERE bot_id = ? AND status = 'pending'",
   );
+  // A run's restart failure drops the wakes of its own thread only: the main one or one fork's.
+  const cancelThreadWakes = db.prepare(
+    `UPDATE wakes SET status = 'done' WHERE bot_id = ?1 AND status = 'pending'
+       AND (scope_id = ?2 OR (?3 = 0 AND scope_id NOT IN
+         (SELECT s.id FROM scopes s JOIN rooms r ON r.id = s.room_id WHERE r.hidden = 1)))`,
+  );
+  // A human's message is never served by a nudge's restricted turn.
+  const retireNudgeWake = db.prepare(
+    `UPDATE wakes SET status = 'done'
+     WHERE scope_id = ? AND status = 'pending' AND idempotency_key LIKE 'message:nudge:%'`,
+  );
+  const selectQueuedNudgeRuns = db.prepare(
+    `SELECT r.id FROM runs r JOIN wakes w ON w.id = r.wake_id
+     WHERE r.scope_id = ? AND r.status = 'Queued' AND w.idempotency_key LIKE 'message:nudge:%'`,
+  );
   const cancelWakesByKey = db.prepare(
     "UPDATE wakes SET status = 'done' WHERE status = 'pending' AND idempotency_key LIKE ? || '%'",
   );
@@ -1706,11 +1757,15 @@ export function openEventStore(dataDir: string) {
      JOIN wakes w ON w.id = r.wake_id WHERE r.id = ?`,
   );
   // A run carries the chain of the task input it answers, even when a human's wake started it,
-  // and works on the one open task its bot owns.
+  // and works on the one open task its bot owns. A run in a fork's room works on that fork.
   const selectOrigin = db.prepare(
     `SELECT chain_id AS chainId, hop, depth,
-       COALESCE(task_id, CASE WHEN source IN ('task', 'continue') THEN (SELECT id FROM tasks
-         WHERE owner_bot_id = wakes.bot_id AND status = 'open') END) AS taskId
+       COALESCE(task_id, CASE
+         WHEN (SELECT hidden FROM rooms WHERE id = (SELECT room_id FROM scopes WHERE id = wakes.scope_id))
+           THEN (SELECT id FROM tasks WHERE fork = 1 AND status = 'open'
+             AND id = (SELECT room_id FROM scopes WHERE id = wakes.scope_id))
+         WHEN source IN ('task', 'continue') THEN (SELECT id FROM tasks
+           WHERE owner_bot_id = wakes.bot_id AND status = 'open' AND fork = 0) END) AS taskId
      FROM wakes WHERE id = ? OR (scope_id = ? AND status = 'pending' AND source = 'task')
      ORDER BY source = 'task' DESC, hop DESC LIMIT 1`,
   );
@@ -1736,7 +1791,7 @@ export function openEventStore(dataDir: string) {
   const selectRun = db.prepare(`SELECT ${runColumns} FROM runs WHERE id = ?`);
   const selectLatestRuns = db.prepare(
     `SELECT ${runColumns} FROM runs
-     WHERE rowid IN (SELECT MAX(rowid) FROM runs GROUP BY bot_id) ORDER BY rowid`,
+     WHERE rowid IN (SELECT MAX(rowid) FROM runs WHERE fork = 0 GROUP BY bot_id) ORDER BY rowid`,
   );
   // The last turn that proved a lane's credential: one that finished, or one refused on auth. By
   // when it ended, since a parked run's row is reused when it goes again. On the API-key lane only
@@ -1756,8 +1811,15 @@ export function openEventStore(dataDir: string) {
     `SELECT id, bot_id AS botId, engine_account_id AS engineAccountId FROM runs
      WHERE status = 'Queued' ORDER BY rowid`,
   );
+  // The bot's main run. Forks run beside it, each in its own scope.
   const selectActiveRun = db.prepare(
+    `SELECT ${runColumns} FROM runs WHERE bot_id = ? AND status IN ('Queued', 'Running') AND fork = 0`,
+  );
+  const selectActiveRuns = db.prepare(
     `SELECT ${runColumns} FROM runs WHERE bot_id = ? AND status IN ('Queued', 'Running')`,
+  );
+  const selectScopeRun = db.prepare(
+    "SELECT 1 FROM runs WHERE scope_id = ? AND status IN ('Queued', 'Running')",
   );
   const selectProgress = db.prepare(
     `SELECT s.no_progress_runs AS noProgressRuns,
@@ -1789,7 +1851,7 @@ export function openEventStore(dataDir: string) {
   const insertRun = db.prepare(
     `INSERT OR IGNORE INTO runs
      (id, bot_id, scope_id, wake_id, engine_account_id, status, reason, chain_id, hop, depth,
-       task_id, created_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       task_id, fork, created_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const claim = db.prepare(
     `UPDATE runs SET status = 'Running', boot_id = ?, started_at = ?
@@ -1925,13 +1987,34 @@ export function openEventStore(dataDir: string) {
     timezone, enabled,
     skip_if_later_mins AS skipIfLaterMins, next_fire_at AS nextFireAt,
     paused_reason AS pausedReason, last_tick_at AS lastTickAt,
-    last_attempt_at AS lastAttemptAt, created_at AS createdAt`;
+    last_attempt_at AS lastAttemptAt, created_at AS createdAt, approved_at AS approvedAt,
+    task_id AS taskId, meeting_json AS meeting`;
   const selectRoutines = db.prepare(`SELECT ${routineColumns} FROM routines ORDER BY rowid`);
   const selectRoutine = db.prepare(`SELECT ${routineColumns} FROM routines WHERE id = ?`);
   const selectDueRoutines = db.prepare(
     `SELECT ${routineColumns} FROM routines
      WHERE enabled = 1 AND next_fire_at <= ?
        AND bot_id IN (SELECT id FROM bots WHERE archived_at IS NULL) ORDER BY rowid`,
+  );
+  const selectEnabledRoutines = db.prepare(
+    `SELECT ${routineColumns} FROM routines
+     WHERE enabled = 1 AND next_fire_at IS NOT NULL
+       AND bot_id IN (SELECT id FROM bots WHERE archived_at IS NULL)`,
+  );
+  const selectNextDue = db.prepare(
+    `SELECT MIN(at) AS at FROM (
+       SELECT retry_at AS at FROM routine_firings WHERE status = 'ran' AND retry_at > ?1
+       UNION ALL SELECT not_before FROM wakes WHERE status = 'pending' AND not_before > ?1
+       UNION ALL SELECT blocked_until FROM engine_accounts WHERE blocked_until > ?1
+       UNION ALL SELECT expires_at FROM continuations WHERE status = 'waiting' AND expires_at > ?1
+       UNION ALL SELECT next_check_at FROM waits WHERE status = 'pending' AND next_check_at > ?1
+       UNION ALL SELECT expires_at FROM waits WHERE status = 'pending' AND expires_at > ?1
+       UNION ALL SELECT next_attempt_at FROM outbox
+         WHERE status = 'pending' AND next_attempt_at > ?1)`,
+  );
+  const selectMeetingTimes = db.prepare(
+    `SELECT status, scheduled_at AS scheduledAt, ends_at AS endsAt FROM meetings
+     WHERE status IN ('scheduled', 'open', 'running')`,
   );
   const insertRoutine = db.prepare(
     `INSERT INTO routines (id, bot_id, name, prompt, cron, timezone, enabled, skip_if_later_mins,
@@ -1974,14 +2057,24 @@ export function openEventStore(dataDir: string) {
   const setSetupFailures = db.prepare("UPDATE routines SET setup_failures = ? WHERE id = ?");
   const markRoutineAttempt = db.prepare("UPDATE routines SET last_attempt_at = ? WHERE id = ?");
   const selectLastHumanMessage = db.prepare(
-    "SELECT MAX(created_at) AS at FROM messages WHERE author = 'human'",
+    "SELECT MAX(created_at) AS at FROM messages WHERE author = 'human' AND id NOT LIKE 'nudge:%'",
+  );
+  const selectStaleTasks = db.prepare(
+    `SELECT id, goal, status, COALESCE(progress_at, created_at) AS lastProgress FROM tasks t
+     WHERE owner_bot_id = ? AND status IN ('open', 'waiting', 'needs_input') AND fork = 0
+       AND NOT EXISTS (SELECT 1 FROM routines r WHERE r.task_id = t.id)
+       AND COALESCE(progress_at, created_at) < ?
+     ORDER BY lastProgress LIMIT 10`,
   );
   const deleteRoutineRow = db.prepare("DELETE FROM routines WHERE id = ?");
-  // The task a bot's wakeup holds: the one its creating run worked on.
+  // The task a bot's wakeup holds: the one its creating run worked on. A goal is never held.
   const selectWakeupTask = db.prepare(
     `SELECT u.task_id AS taskId FROM routines r JOIN runs u ON u.id = r.created_by_run_id
-     WHERE r.id = ? AND r.kind = 'once' AND u.task_id IS NOT NULL`,
+     WHERE r.id = ? AND r.kind = 'once' AND u.task_id IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM routines g WHERE g.task_id = u.task_id)`,
   );
+  const selectGoalRoutine = db.prepare(`SELECT ${routineColumns} FROM routines WHERE task_id = ?`);
+  const linkRoutine = db.prepare("UPDATE routines SET task_id = ? WHERE id = ?");
   const firingColumns = `id, routine_id AS routineId, slot, status, reason,
     missed_before AS missedBefore, attempts, retry_at AS retryAt, created_at AS createdAt,
     decided_at AS decidedAt`;
@@ -2105,6 +2198,7 @@ export function openEventStore(dataDir: string) {
   };
   const getScope = (id: string) => Scope.parse(selectScope.get(id));
   const isGroup = (roomId: string) => rooms.getRoom(roomId)?.kind === "group";
+  const inFork = (scopeId: string) => rooms.getRoom(getScope(scopeId).roomId)?.hidden === true;
   const isArchived = (botId: string) => selectArchived.get(botId) !== undefined;
   const unackedInput = (scope: Scope) =>
     z.array(Input).parse(selectInput.all(scope.roomId, scope.ackedEventSeq, scope.botId));
@@ -2262,7 +2356,9 @@ export function openEventStore(dataDir: string) {
     const rows = z
       .array(Input)
       .parse(selectRoomLines.all(scope.roomId, after, highSeq))
-      .filter(({ botId }) => !scope.sessionStarted || botId !== scope.botId);
+      .filter(
+        ({ id, botId }) => !scope.sessionStarted || botId !== scope.botId || id.startsWith("fork:"),
+      );
     const lines = rows.map((line) => roomLine(scope, line));
     const room = rooms.getRoom(scope.roomId);
     const frame =
@@ -2314,7 +2410,10 @@ export function openEventStore(dataDir: string) {
 
   function recordRun(run: RunRow) {
     appendAudit({ runId: run.id, botId: run.botId, status: run.status, reason: run.reason });
-    emit({ type: "run.changed", run: Run.parse(run) });
+    // The UI keeps one run per bot, and a fork's would pass for the bot's own.
+    if (!inFork(run.scopeId)) {
+      emit({ type: "run.changed", run: Run.parse(run) });
+    }
   }
 
   // The tool name and the decision only: tool input can hold secrets.
@@ -2323,6 +2422,17 @@ export function openEventStore(dataDir: string) {
     const { runId, botId, status, reason, tool } = approval;
     appendAudit({ runId, botId, status, reason, tool });
     emit({ type: "approval.changed", approval });
+  }
+
+  // A run's input is pinned only when it starts, so one still queued would take the new input
+  // into the nudge's restricted turn. A running one leaves the new input to its own wake.
+  function retireNudge(scopeId: string) {
+    retireNudgeWake.run(scopeId);
+    for (const { id } of z.array(IdRow).parse(selectQueuedNudgeRuns.all(scopeId))) {
+      const run = RunRow.parse(endQueuedRun.get("Cancelled", null, new Date().toISOString(), id));
+      recordRun(run);
+      tasks.settleRun(run, "cancelled", "");
+    }
   }
 
   function addWake(
@@ -2337,7 +2447,7 @@ export function openEventStore(dataDir: string) {
     if (isArchived(scope.botId)) {
       return;
     }
-    insertWake.run(
+    const { changes } = insertWake.run(
       NodeCrypto.randomUUID(),
       scope.botId,
       scope.id,
@@ -2350,6 +2460,9 @@ export function openEventStore(dataDir: string) {
       taskId,
       new Date().toISOString(),
     );
+    if (changes > 0 && !key.startsWith("message:nudge:")) {
+      retireNudge(scope.id);
+    }
   }
 
   // A line from Bee in the room of the run, under the bot's name.
@@ -2394,6 +2507,7 @@ export function openEventStore(dataDir: string) {
       origin.hop,
       origin.depth,
       origin.taskId,
+      inFork(wake.scopeId) ? 1 : 0,
       now,
       endedAt,
     );
@@ -2564,8 +2678,12 @@ export function openEventStore(dataDir: string) {
       // notice is no sign the owner is back, and it waits out the no-progress backoff.
       addMessage(message, mentions);
       attachmentStore.claim(message.id, room.id, attachmentIds);
-      if (source !== "wait") {
+      const nudge = input.id.startsWith("nudge:");
+      if (source !== "wait" && !nudge) {
         resumeRoutines();
+      }
+      if (!nudge) {
+        retireNudge(scope.id);
       }
       const pending = selectPendingWake.get(scope.id, input.attended ? 1 : 0);
       const taskId = input.taskId ?? null;
@@ -2665,6 +2783,11 @@ export function openEventStore(dataDir: string) {
   const getRoutine = (id: string) => {
     const row = selectRoutine.get(id);
     return row ? RoutineRow.parse(row) : undefined;
+  };
+  const getGoal = (taskId: string) => {
+    const task = tasks.getTask(taskId);
+    const row = selectGoalRoutine.get(taskId);
+    return task && row ? { task, routine: RoutineRow.parse(row) } : undefined;
   };
   const wakeupTask = (routineId: string) =>
     z.object({ taskId: z.string() }).optional().parse(selectWakeupTask.get(routineId))?.taskId;
@@ -3110,10 +3233,27 @@ export function openEventStore(dataDir: string) {
       emit({ type: "firing.changed", firing: started });
       markRoutineAttempt.run(now, routine.id);
       emit({ type: "routine.changed", routine: RoutineRow.parse(selectRoutine.get(routine.id)) });
-      const body = routineBody(routine, firing.slot, lateMs);
+      const goal = routine.taskId ? tasks.getTask(routine.taskId) : undefined;
+      const body = goal
+        ? responsibilityFrame({
+            goalId: goal.id,
+            title: goal.goal,
+            successCriteria: goal.doneWhen,
+            slot: firing.slot,
+            timezone: routine.timezone,
+            lateMinutes: Math.round(lateMs / 60_000),
+            progressAt: goal.progressAt,
+            openChildren: tasks.openChildren(goal.id),
+          })
+        : routineBody(routine, firing.slot, lateMs);
       if (held) {
         tasks.resumeHeld(taskId, { source: "routine", id: messageId, body });
-      } else if (postMessage({ id: messageId, roomId, body, attended }, "routine") !== "sent") {
+      } else if (
+        postMessage(
+          { id: messageId, roomId, body, attended, ...(goal && { taskId: goal.id }) },
+          "routine",
+        ) !== "sent"
+      ) {
         throw new Error(`firing ${id} could not post its message`);
       }
       return "started";
@@ -3390,9 +3530,9 @@ export function openEventStore(dataDir: string) {
       z.array(z.object({ id: z.string(), name: z.string() })).parse(selectChildren.all(botId)),
     spawnedBotCount: () => z.object({ n: z.number() }).parse(countSpawned.get()).n,
     botAccess: (id: string) => getBot(id)?.access,
-    botBusy: (id: string) => selectActiveRun.get(id) !== undefined,
+    botBusy: (id: string) => selectActiveRuns.get(id) !== undefined,
     botIdle: (id: string) =>
-      selectActiveRun.get(id) === undefined && selectBotPendingWake.get(id) === undefined,
+      selectActiveRuns.get(id) === undefined && selectBotPendingWake.get(id) === undefined,
     setBotPause: (id: string, reason: Bot["pauseReason"]) =>
       transaction(() => setPause(id, reason)),
     // An owner's pause is left alone: its reason says what the owner has to undo.
@@ -3516,6 +3656,14 @@ export function openEventStore(dataDir: string) {
     deleteRoutine: (id: string) =>
       transaction(() => {
         const taskId = wakeupTask(id);
+        const goal = getGoal(RoutineRow.optional().parse(selectRoutine.get(id))?.taskId ?? "");
+        if (goal) {
+          tasks.editGoal(goal.task.id, {
+            title: goal.task.goal,
+            successCriteria: goal.task.doneWhen,
+            status: "cancelled",
+          });
+        }
         deleteFirings.run(id);
         const { changes } = deleteRoutineRow.run(id);
         if (changes > 0) {
@@ -3525,6 +3673,119 @@ export function openEventStore(dataDir: string) {
           tasks.releaseIfUnheld(taskId);
         }
         return changes > 0;
+      }),
+    getGoal,
+    // One write, so a replayed tool call finds the goal its key made and spends nothing.
+    createGoal: (input: {
+      botId: string;
+      title: string;
+      successCriteria: string | null;
+      cron: string;
+      timezone: string;
+      createdByRunId: string | null;
+      approved: boolean;
+    }) =>
+      transaction(() => {
+        const { botId, title, successCriteria, cron, timezone, createdByRunId, approved } = input;
+        const roomId = z.string().parse(getBot(botId)?.roomId);
+        const digest = NodeCrypto.createHash("sha256").update(title).digest("hex");
+        const { task, created } = tasks.insertGoal({
+          botId,
+          roomId,
+          title,
+          successCriteria,
+          parentRunId: createdByRunId,
+          deliveryKey: `goal:${createdByRunId ?? NodeCrypto.randomUUID()}:${digest}`,
+        });
+        if (!created) {
+          return { task, routine: RoutineRow.parse(selectGoalRoutine.get(task.id)) };
+        }
+        const now = new Date().toISOString();
+        const id = NodeCrypto.randomUUID();
+        insertRoutine.run(
+          id,
+          botId,
+          title,
+          title,
+          cron,
+          timezone,
+          approved ? 1 : 0,
+          null,
+          approved ? nextSlot(input, now) : null,
+          createdByRunId,
+          approved ? now : null,
+          now,
+        );
+        linkRoutine.run(task.id, id);
+        const routine = RoutineRow.parse(selectRoutine.get(id));
+        emit({ type: "routine.changed", routine });
+        return { task, routine };
+      }),
+    // Only `done` or `cancelled` ends a goal, and its routine stops with it. Resuming turns the
+    // routine back on only once the owner approved it.
+    updateGoal: (input: {
+      goalId: string;
+      title?: string | undefined;
+      successCriteria?: string | null | undefined;
+      cron?: string | undefined;
+      timezone?: string | undefined;
+      status?: "active" | "paused" | "done" | "cancelled" | undefined;
+    }) =>
+      transaction(() => {
+        const current = getGoal(input.goalId);
+        if (!current) {
+          return "not_found" as const;
+        }
+        if (current.task.status !== "waiting") {
+          return "goal_closed" as const;
+        }
+        const { status } = input;
+        const ends = status === "done" || status === "cancelled";
+        const title = input.title ?? current.task.goal;
+        const task = tasks.editGoal(input.goalId, {
+          title,
+          successCriteria:
+            input.successCriteria === undefined ? current.task.doneWhen : input.successCriteria,
+          status: ends ? status : "waiting",
+        });
+        if (!task) {
+          return "goal_closed" as const;
+        }
+        const was = current.routine;
+        const enabled =
+          ends || status === "paused"
+            ? false
+            : status === "active"
+              ? was.approvedAt !== null
+              : was.enabled;
+        const fields = {
+          cron: input.cron ?? z.string().parse(was.cron),
+          timezone: input.timezone ?? was.timezone,
+        };
+        let next = was.nextFireAt;
+        if (
+          fields.cron !== was.cron ||
+          fields.timezone !== was.timezone ||
+          enabled !== was.enabled
+        ) {
+          next = enabled ? nextSlot(fields, new Date().toISOString()) : null;
+          endOpenFiring(was.id, "skipped", "disabled");
+          resetRoutineHealth.run(was.id);
+        }
+        const { skipIfLaterMins } = was;
+        updateRoutineFields.run(
+          title,
+          title,
+          fields.cron,
+          fields.timezone,
+          enabled ? 1 : 0,
+          skipIfLaterMins,
+          next,
+          was.id,
+        );
+        const routine = RoutineRow.parse(selectRoutine.get(was.id));
+        emit({ type: "routine.changed", routine });
+        return { task, routine };
       }),
     scheduleWakeup: (
       input: {
@@ -3584,6 +3845,46 @@ export function openEventStore(dataDir: string) {
       }
     },
 
+    // Once a day per bot, by message id, so a restart doesn't send a second one.
+    fireNudges: (now: string, runsItself: (botId: string) => boolean) => {
+      const lastMessage = LastActivity.parse(selectLastHumanMessage.get()).at;
+      if (!lastMessage || Date.parse(now) - Date.parse(lastMessage) > ownerAwayMs) {
+        return;
+      }
+      const since = new Date(Date.parse(now) - 24 * 60 * 60_000).toISOString();
+      const stale = z.array(
+        z.object({
+          id: z.string(),
+          goal: z.string(),
+          status: z.string(),
+          lastProgress: z.string(),
+        }),
+      );
+      for (const bot of z.array(BotRow).parse(selectBots.all())) {
+        const id = `nudge:${bot.id}:${now.slice(0, 10)}`;
+        if (
+          bot.archivedAt ||
+          bot.status === "paused" ||
+          selectMessage.get(id) ||
+          selectActiveRun.get(bot.id) ||
+          !runsItself(bot.id)
+        ) {
+          continue;
+        }
+        try {
+          const tasks = stale.parse(selectStaleTasks.all(bot.id, since));
+          if (tasks.length > 0) {
+            const body = nudgeFrame(tasks);
+            transaction(() =>
+              postMessage({ id, roomId: bot.roomId, body, attended: false }, "routine"),
+            );
+          }
+        } catch (error) {
+          console.error(`beebotd: nudge for ${bot.id} failed`, error);
+        }
+      }
+    },
+
     // Only a person's click reaches this. `attended` can't stand in for one: it says a client is
     // connected, not that anybody decided anything.
     startFiring: (id: string, attended: boolean) => startFiring(id, attended, false),
@@ -3631,6 +3932,31 @@ export function openEventStore(dataDir: string) {
       }),
 
     dueWakes: (now: string) => z.array(WakeRow).parse(selectDueWakes.all(now)),
+    // The earliest moment after `now` that the pump has work it can't be told about by an event.
+    nextDueAt: (now: string) => {
+      const after = Date.parse(now);
+      const routines = selectEnabledRoutines
+        .all()
+        .map((row) => RoutineRow.parse(row))
+        .map(({ nextFireAt, staggerMs }) => Date.parse(z.string().parse(nextFireAt)) + staggerMs);
+      const meetingTimes = MeetingTimes.parse(selectMeetingTimes.all()).flatMap(
+        ({ status, scheduledAt, endsAt }) => {
+          const scheduled = Date.parse(scheduledAt);
+          if (status === "scheduled") {
+            return [scheduled];
+          }
+          if (status === "open") {
+            return [scheduled + openGraceMs];
+          }
+          return endsAt === null ? [] : [Date.parse(endsAt), Date.parse(endsAt) + hardStopMs];
+        },
+      );
+      const stored = LastActivity.parse(selectNextDue.get(now)).at;
+      const times = [...routines, ...meetingTimes, ...(stored ? [Date.parse(stored)] : [])].filter(
+        (time) => time > after,
+      );
+      return times.length > 0 ? new Date(Math.min(...times)).toISOString() : null;
+    },
     queuedRuns: () => z.array(QueuedRun).parse(selectQueuedRuns.all()),
     botIds: () =>
       z
@@ -3647,9 +3973,10 @@ export function openEventStore(dataDir: string) {
       const input = unackedInput(getScope(wake.scopeId));
       const progress = Progress.parse(selectProgress.get(wake.id, wake.scopeId));
       return {
-        hasActiveRun:
-          selectActiveRun.get(wake.botId) !== undefined ||
-          selectEarlierInChain.get(wake.id) !== undefined,
+        hasActiveRun: inFork(wake.scopeId)
+          ? selectScopeRun.get(wake.scopeId) !== undefined
+          : selectActiveRun.get(wake.botId) !== undefined ||
+            selectEarlierInChain.get(wake.id) !== undefined,
         // A meeting turn's input is the meeting frame, while the bot still takes part.
         hasInput:
           input.length > 0 ||
@@ -3762,6 +4089,7 @@ export function openEventStore(dataDir: string) {
           attended,
           sessionId,
           resume: scope.sessionStarted,
+          fork: inFork(scope.id),
           prompt,
           inbox: files,
           launch: {
@@ -3786,8 +4114,8 @@ export function openEventStore(dataDir: string) {
               roster: z.array(RosterRow).parse(selectRoster.all(run.botId)),
               rooms: rooms
                 .listRooms()
-                .flatMap(({ id: roomId, name: roomName, kind, members }) =>
-                  kind === "group" && members.includes(run.botId)
+                .flatMap(({ id: roomId, name: roomName, kind, members, hidden }) =>
+                  kind === "group" && !hidden && members.includes(run.botId)
                     ? [{ id: roomId, name: roomName ?? "Untitled room" }]
                     : [],
                 ),
@@ -4009,7 +4337,8 @@ export function openEventStore(dataDir: string) {
       }),
 
     // Pending wakes go too, or a follow-up would start right after the stop. Their input stays
-    // unacked, so the next message still carries it. Returns a Running run for the caller to abort.
+    // unacked, so the next message still carries it. Returns the Running runs, main and forks, for
+    // the caller to abort.
     stopBot: (botId: string) =>
       transaction(() => {
         tasks.cancelWaiting(botId);
@@ -4023,21 +4352,20 @@ export function openEventStore(dataDir: string) {
           meetings.settleRun(parked, "cancelled");
         }
         tasks.cancelUnstarted(botId);
-        const row = selectActiveRun.get(botId);
-        if (!row) {
-          return undefined;
+        const running: string[] = [];
+        for (const active of z.array(RunRow).parse(selectActiveRuns.all(botId))) {
+          if (active.status === "Running") {
+            running.push(active.id);
+            continue;
+          }
+          const ended = RunRow.parse(
+            endQueuedRun.get("Cancelled", "stopped", new Date().toISOString(), active.id),
+          );
+          recordRun(ended);
+          tasks.settleRun(ended, "cancelled", "");
+          meetings.settleRun(ended, "cancelled");
         }
-        const active = RunRow.parse(row);
-        if (active.status === "Running") {
-          return active.id;
-        }
-        const ended = RunRow.parse(
-          endQueuedRun.get("Cancelled", "stopped", new Date().toISOString(), active.id),
-        );
-        recordRun(ended);
-        tasks.settleRun(ended, "cancelled", "");
-        meetings.settleRun(ended, "cancelled");
-        return undefined;
+        return running;
       }),
 
     openApproval: (fields: Pick<Approval, "runId" | "botId" | "tool" | "digest">) =>
@@ -4247,7 +4575,10 @@ export function openEventStore(dataDir: string) {
             continue;
           }
           if (verdict !== "wait") {
-            meetings.cancelWakes(run.botId, () => cancelPendingWakes.run(run.botId));
+            const fork = inFork(run.scopeId) ? 1 : 0;
+            meetings.cancelWakes(run.botId, () =>
+              cancelThreadWakes.run(run.botId, run.scopeId, fork),
+            );
           }
           if (verdict !== "hold" && run.inputHighSeq !== null) {
             advanceAck.run(run.inputHighSeq, run.scopeId);

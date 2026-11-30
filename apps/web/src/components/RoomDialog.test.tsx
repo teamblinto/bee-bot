@@ -44,6 +44,7 @@ const room = (members: string[]): Room => ({
   limits: {},
   held: null,
   heldUntil: null,
+  hidden: false,
 });
 
 const show = (members: string[]) =>

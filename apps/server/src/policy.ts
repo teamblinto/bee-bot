@@ -23,6 +23,8 @@ import {
   ruleFor,
   type ToolLabels,
   type ToolRule,
+  turnAllows,
+  turnKind,
 } from "./broker.ts";
 import type { StoreTx } from "./store.ts";
 
@@ -30,6 +32,7 @@ export type BrokerRun = { id: string; botId: string; attended: boolean };
 
 const flag = z.number().transform((value) => value === 1);
 const Legs = z.object({ readsUntrusted: flag, readsPrivate: flag, sideEffect: flag });
+const WakeKey = z.object({ wakeKey: z.string() });
 const BotPolicy = z.object({ access: BotAccess, manifest: z.string(), control: BotControl });
 
 export function canonical(value: unknown): unknown {
@@ -82,8 +85,9 @@ export function openPolicy(
   );
   const selectLegs = db.prepare(
     `SELECT s.legs_untrusted AS readsUntrusted, s.legs_private AS readsPrivate,
-       s.legs_side_effect AS sideEffect
-     FROM scopes s JOIN runs r ON r.scope_id = s.id WHERE r.id = ?`,
+       s.legs_side_effect AS sideEffect, w.idempotency_key AS wakeKey
+     FROM scopes s JOIN runs r ON r.scope_id = s.id JOIN wakes w ON w.id = r.wake_id
+     WHERE r.id = ?`,
   );
   const addLegs = db.prepare(
     `UPDATE scopes SET legs_untrusted = MAX(legs_untrusted, ?),
@@ -109,7 +113,9 @@ export function openPolicy(
         const row = selectBotPolicy.get(run.botId);
         const legsRow = selectLegs.get(run.id);
         let decision: PolicyDecision = { kind: "deny", reason: "unknown_run" };
-        if (row && legsRow) {
+        if (row && legsRow && !turnAllows(turnKind(WakeKey.parse(legsRow).wakeKey), tool)) {
+          decision = { kind: "deny", reason: "turn_scope" };
+        } else if (row && legsRow) {
           const { access, manifest, control } = BotPolicy.parse(row);
           decision = decideTool(
             { botId: run.botId, runId: run.id, tool },

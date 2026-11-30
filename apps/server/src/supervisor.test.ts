@@ -18,6 +18,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { WebSocket } from "ws";
 
+import { callBotTool } from "./botTools.ts";
 import { boxLayout } from "./boxEngine.ts";
 import { createFakeBoxRuntime } from "./boxRuntime.ts";
 import { waitingMessage } from "./continuations.ts";
@@ -1648,5 +1649,96 @@ describe("no-progress backoff", () => {
     const engine = scriptedEngine();
     await boot(engine.runTurn);
     await expectTurns(engine, 1);
+  });
+});
+
+describe("deadline scheduler", () => {
+  it("runs a deferred wake at its time without polling", async () => {
+    const engine = scriptedEngine();
+    const { store, createBot } = await boot(engine.runTurn);
+    const bot = await createBot();
+    const dueWakes = vi.spyOn(store, "dueWakes");
+    store.sendMessage({
+      id: NodeCrypto.randomUUID(),
+      roomId: bot.roomId,
+      body: "hi",
+      attended: true,
+    });
+    const [wake] = query("SELECT id FROM wakes WHERE status = 'pending'");
+    store.deferWake(String(wake?.id), new Date(Date.now() + 4000).toISOString());
+    await new Promise((resolve) => setTimeout(resolve, 3900));
+    expect(engine.turns).toHaveLength(0);
+    // A 1 s tick would have looked at least three times by now.
+    expect(dueWakes.mock.calls.length).toBeLessThan(3);
+    await vi.waitFor(() => expect(engine.turns).toHaveLength(1), { timeout: 1000 });
+  });
+
+  it("pumps at once after a write", async () => {
+    const engine = scriptedEngine();
+    const { createBot, send } = await boot(engine.runTurn);
+    const bot = await createBot();
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    const sent = Date.now();
+    await send(bot, "hello");
+    await expectTurns(engine, 1);
+    expect(Date.now() - sent).toBeLessThan(300);
+  });
+
+  it("runs work a pump step creates after the wakes were read within a second", async () => {
+    const engine = scriptedEngine();
+    const { store, createBot, send } = await boot(engine.runTurn);
+    const [ava, dee] = [await createBot("Ava"), await createBot("Dee")];
+    store.rooms.createGroupRoom({ name: "Team", memberIds: [ava.id, dee.id] });
+    await send(ava, "go");
+    await expectTurns(engine, 1);
+    const runId = run(store, ava)?.id ?? "";
+    callBotTool(store, { id: runId, botId: ava.id }, "delegate", { to: "Dee", goal: "Do it" });
+    store.setBotPause(dee.id, "owner");
+    // The turn's end pumps before the write's own pump: that pump refuses Dee's wake, which hands
+    // the task back to Ava after the due wakes were read.
+    engine.turns[0]?.finish(reply);
+    const ended = Date.now();
+    await expectTurns(engine, 2);
+    expect(Date.now() - ended).toBeLessThan(2000);
+  });
+
+  it("finds the earliest time the pump has work, and none on an empty store", () => {
+    const store = openEventStore(dataDir);
+    cleanups.push(() => store.close());
+    const now = new Date().toISOString();
+    const at = (ms: number) => new Date(Date.parse(now) + ms).toISOString();
+    expect(store.nextDueAt(now)).toBeNull();
+
+    const bot = store.createBot({ name: "Ada", personality: "", engineAccountId: "fake" });
+    const routine = store.createRoutine({
+      botId: bot.id,
+      name: "Standup",
+      prompt: "Say hi",
+      cron: "0 9 * * *",
+      timezone: "UTC",
+      enabled: true,
+      skipIfLaterMins: null,
+    });
+    const db = new DatabaseSync(NodePath.join(dataDir, "beebot.db"));
+    cleanups.push(() => db.close());
+    db.prepare("UPDATE routines SET next_fire_at = ? WHERE id = ?").run(
+      at(60 * 60_000),
+      routine.id,
+    );
+    expect(store.nextDueAt(now)).toBe(at(60 * 60_000 + routine.staggerMs));
+
+    store.sendMessage({
+      id: NodeCrypto.randomUUID(),
+      roomId: bot.roomId,
+      body: "hi",
+      attended: true,
+    });
+    const [wake] = query("SELECT id FROM wakes WHERE status = 'pending'");
+    store.deferWake(String(wake?.id), at(30_000));
+    expect(store.nextDueAt(now)).toBe(at(30_000));
+
+    db.prepare("UPDATE engine_accounts SET blocked_until = ? WHERE id = 'fake'").run(at(5000));
+    expect(store.nextDueAt(now)).toBe(at(5000));
+    expect(store.nextDueAt(at(5000))).toBe(at(30_000));
   });
 });
