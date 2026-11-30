@@ -2447,10 +2447,7 @@ export function openEventStore(dataDir: string) {
     if (isArchived(scope.botId)) {
       return;
     }
-    if (!key.startsWith("message:nudge:")) {
-      retireNudge(scope.id);
-    }
-    insertWake.run(
+    const { changes } = insertWake.run(
       NodeCrypto.randomUUID(),
       scope.botId,
       scope.id,
@@ -2463,6 +2460,9 @@ export function openEventStore(dataDir: string) {
       taskId,
       new Date().toISOString(),
     );
+    if (changes > 0 && !key.startsWith("message:nudge:")) {
+      retireNudge(scope.id);
+    }
   }
 
   // A line from Bee in the room of the run, under the bot's name.

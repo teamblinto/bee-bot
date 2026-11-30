@@ -377,6 +377,27 @@ describe("forks", () => {
     expect(startMain(ada.id).prompt).toContain("and this");
   });
 
+  it("a queued fork opens once when a sibling fails to open first", () => {
+    const ada = bot("Ada");
+    const ben = bot("Ben");
+    store.rooms.createGroupRoom({ name: "Team", memberIds: [ada.id, ben.id] });
+    say(ben.roomId, "go");
+    const benRun = startMain(ben.id);
+    call(benRun, "delegate", { to: "Ada", goal: "Split it." });
+    finish(benRun.id);
+    const parent = startMain(ada.id);
+    const a = String(fork(parent, "a").task_id);
+    fork(parent, "b");
+    finish(parent.id);
+    const pending = JSON.stringify({ from: ada.id, via: "fork", body: "again" });
+    exec("UPDATE tasks SET status = 'queued', pending_json = ? WHERE fork = 1", pending);
+    exec("DELETE FROM wakes WHERE scope_id IN (SELECT id FROM scopes WHERE room_id = ?)", a);
+    exec("DELETE FROM scopes WHERE room_id = ?", a);
+    store.tasks.promoteNextTask(ada.id);
+    expect(store.tasks.getTask(a)?.status).toBe("failed");
+    expect(store.state().messages.filter((m) => m.body === "again")).toHaveLength(1);
+  });
+
   it("fork rooms stay out of the bot's room list", () => {
     const ada = bot("Ada");
     say(ada.roomId, "go");

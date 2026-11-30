@@ -354,6 +354,29 @@ describe("stale-work nudge", () => {
     expect(store.tasks.runGrant(run.id)?.source).toBe("human");
   });
 
+  it("a wake skipped as a duplicate leaves the nudge's wake pending", () => {
+    const ada = bot("Ada");
+    const ben = bot("Ben");
+    store.rooms.createGroupRoom({ name: "Team", memberIds: [ada.id, ben.id] });
+    store.sendMessage({ id: crypto.randomUUID(), roomId: ada.roomId, body: "go", attended: true });
+    const adaRun = start(ada.id);
+    const { task_id: asked } = call(adaRun, "delegate", { to: "Ben", goal: "Look." });
+    finish(adaRun.id, "Asked Ben.");
+    const task = ownTask(ada.id, "Tidy the backlog");
+    exec("UPDATE tasks SET created_at = ? WHERE id = ?", hoursAgo(25), task.id);
+    const now = new Date().toISOString();
+    store.fireNudges(now, () => true);
+    exec(
+      `INSERT INTO wakes (id, bot_id, scope_id, idempotency_key, attended, source, hop, depth,
+         status, created_at)
+       SELECT 'seen', bot_id, scope_id, ?, attended, source, hop, depth, 'done', created_at
+       FROM wakes WHERE idempotency_key LIKE 'message:nudge:%'`,
+      `result:${String(asked)}`,
+    );
+    finish(start(ben.id).id, "Looked.");
+    expect(pendingKeys(ada.id)).toEqual([`message:nudge:${ada.id}:${now.slice(0, 10)}`]);
+  });
+
   it("a task result retires a pending nudge", () => {
     const ada = bot("Ada");
     const ben = bot("Ben");

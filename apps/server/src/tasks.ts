@@ -188,7 +188,7 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
   );
   const openQueued = db.prepare(
     `UPDATE tasks SET status = 'open', pending_json = NULL, updated_at = ?
-     WHERE id = ? RETURNING ${taskColumns}`,
+     WHERE id = ? AND status = 'queued' RETURNING ${taskColumns}`,
   );
   const insertTask = db.prepare(
     `INSERT INTO tasks (id, kind, chain_id, hop, depth, parent_run_id, requester_bot_id,
@@ -458,6 +458,11 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
 
   // Undefined when the owner had no scope left for it, so it failed.
   function openNext({ pendingJson, ...queued }: z.infer<typeof NextRow>): Task | undefined {
+    // Claimed first: a failure below can re-enter promoteNextTask, which must not see it queued.
+    const opened = openQueued.get(new Date().toISOString(), queued.id);
+    if (!opened) {
+      return undefined;
+    }
     const attended = parentAttended(queued);
     const scope = ownerScope(queued);
     if (!scope) {
@@ -465,9 +470,9 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
       releaseDependents(queued.id);
       return undefined;
     }
+    const task = changed(opened);
     const pending = z.union([Timer, Pending]).parse(JSON.parse(pendingJson));
     if ("source" in pending) {
-      const task = changed(openQueued.get(new Date().toISOString(), queued.id));
       deliver.timer(task, scope, pending);
       return task;
     }
@@ -476,7 +481,6 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
       pending.via === "delegate"
         ? z.array(Blocker).parse(selectBlockers.all(JSON.stringify(queued.blockedBy)))
         : [];
-    const task = changed(openQueued.get(new Date().toISOString(), queued.id));
     deliverTask(task, scope, attended, {
       ...pending,
       body: pending.body + blockers.map((b) => `\n\nBlocker ${b.id} ended: ${b.status}.`).join(""),
