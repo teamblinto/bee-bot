@@ -53,6 +53,8 @@ const beeRules: Record<string, ToolRule> = {
   // Another bot's words: the handler marks the session untrusted itself, with no grant needed.
   read_bot_activity: { labels: legs("readsPrivate") },
   create_routine: { labels: legs("sideEffect") },
+  create_goal: { labels: legs("sideEffect") },
+  update_goal: { labels: legs("sideEffect") },
   schedule_wakeup: { labels: legs("sideEffect") },
   wait_until: { labels: legs("sideEffect") },
   report_progress: { labels: legs("sideEffect") },

@@ -989,7 +989,8 @@ export const Task = z.object({
   chainId: z.string(),
   hop: z.number(),
   depth: z.number(),
-  parentRunId: z.string(),
+  // Null for a goal the owner set.
+  parentRunId: z.string().nullable(),
   requesterBotId: z.string(),
   ownerBotId: z.string(),
   roomId: z.string(),

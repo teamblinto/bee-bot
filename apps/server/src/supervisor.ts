@@ -660,10 +660,12 @@ export function createSupervisor({
     stopBot,
     syncClocks,
     // Every chain ends here: parked runs and active tasks too, so nothing wakes back up after. Tasks
-    // go first, or a run's end would open the next queued one.
+    // go first, or a run's end would open the next queued one. A standing goal waits on.
     stopAll: () => {
       for (const task of store.tasks.activeTasks()) {
-        store.tasks.finishTask(task.id, "cancelled");
+        if (!store.tasks.isGoal(task.id)) {
+          store.tasks.finishTask(task.id, "cancelled");
+        }
       }
       store.waits.cancelWaits(null);
       for (const botId of store.botIds()) {

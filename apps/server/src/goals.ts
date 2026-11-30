@@ -1,0 +1,22 @@
+import { oneLine } from "./memory.ts";
+
+export function responsibilityFrame(input: {
+  goalId: string;
+  title: string;
+  successCriteria: string | null;
+  slot: string;
+  timezone: string;
+  lateMinutes: number;
+  progressAt: string | null;
+  openChildren: number;
+}) {
+  const { goalId, title, slot, timezone, lateMinutes } = input;
+  return [
+    `[Goal check "${oneLine(title)}": scheduled_for ${slot} (${timezone}), late_by ${lateMinutes} minutes, goal_id ${goalId}]`,
+    "",
+    "This is your scheduled check on a standing goal you own. It has no end; each check moves it a step.",
+    `Success criteria: ${input.successCriteria ?? "none written"}`,
+    `Last progress: ${input.progressAt ?? "none yet"}. Open subtasks: ${input.openChildren}.`,
+    "Do the next useful step now. When you made real progress, call report_progress with this goal_id. If nothing needs doing, reply with exactly NO_RESPONSE — don't report that you checked.",
+  ].join("\n");
+}

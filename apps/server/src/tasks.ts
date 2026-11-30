@@ -134,11 +134,14 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
     `SELECT ${taskColumns} FROM tasks WHERE status IN ${active} ORDER BY rowid`,
   );
   const countForRun = db.prepare("SELECT COUNT(*) AS count FROM tasks WHERE parent_run_id = ?");
-  // A pending wait on the task, or an enabled wakeup made by a run on it.
+  // A goal is a task its own routine fires for. It waits for good: only updating it ends it.
+  const goalSql = (id: string) => `EXISTS (SELECT 1 FROM routines WHERE task_id = ${id})`;
+  const selectGoal = db.prepare(`SELECT ${goalSql("?")} AS goal`);
+  // A pending wait on the task, or an enabled wakeup made by a run on it. A goal holds nothing.
   const holds = (id: string) =>
-    `(EXISTS (SELECT 1 FROM waits WHERE task_id = ${id} AND status = 'pending')
+    `(NOT ${goalSql(id)} AND (EXISTS (SELECT 1 FROM waits WHERE task_id = ${id} AND status = 'pending')
       OR EXISTS (SELECT 1 FROM routines r JOIN runs u ON u.id = r.created_by_run_id
-        WHERE r.kind = 'once' AND r.enabled = 1 AND u.task_id = ${id}))`;
+        WHERE r.kind = 'once' AND r.enabled = 1 AND u.task_id = ${id})))`;
   const handedBack =
     "status = 'needs_input' AND json_extract(outcome_json, '$.needsApproval') IS NOT NULL";
   const selectHolds = db.prepare(`SELECT ${holds("?1")} AS held`);
@@ -166,7 +169,7 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
   );
   const selectWaiting = db.prepare(
     `SELECT ${taskColumns} FROM tasks WHERE owner_bot_id = ? AND (status = 'waiting' OR ${handedBack})
-     ORDER BY rowid`,
+       AND NOT ${goalSql("tasks.id")} ORDER BY rowid`,
   );
   const selectUnstarted = db.prepare(
     `SELECT ${taskColumns} FROM tasks WHERE owner_bot_id = ? AND status = 'open'
@@ -185,6 +188,20 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
        root_task_id, origin, done_when, blocked_by_json, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING ${taskColumns}`,
+  );
+  const insertGoal = db.prepare(
+    `INSERT INTO tasks (id, kind, chain_id, hop, depth, parent_run_id, requester_bot_id,
+       owner_bot_id, room_id, goal, status, delivery_key, root_task_id, origin, done_when,
+       blocked_by_json, created_at, updated_at)
+     VALUES (?1, 'board', ?1, 0, 0, ?2, ?3, ?3, ?4, ?5, 'waiting', ?6, ?1, 'board', ?7, '[]', ?8, ?8)
+     RETURNING ${taskColumns}`,
+  );
+  const updateGoalRow = db.prepare(
+    `UPDATE tasks SET goal = ?, done_when = ?, status = ?, updated_at = ?
+     WHERE id = ? AND status = 'waiting' RETURNING ${taskColumns}`,
+  );
+  const countOpenChildren = db.prepare(
+    `SELECT COUNT(*) AS count FROM tasks WHERE parent_task_id = ? AND status IN ${active}`,
   );
   const setOutcome = db.prepare(
     "UPDATE tasks SET outcome_json = ?, progress_at = ?, updated_at = ? WHERE id = ?",
@@ -332,6 +349,9 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
     scope: { requesterBotId: string; chainId: string },
   ) => Count.parse(countChildren.get(taskId, scope.requesterBotId, scope.chainId)).count;
 
+  const isGoal = (taskId: string) =>
+    z.object({ goal: z.number() }).parse(selectGoal.get(taskId)).goal === 1;
+
   const holdsTask = (taskId: string) =>
     z.object({ held: z.number() }).parse(selectHolds.get(taskId)).held === 1;
 
@@ -342,7 +362,9 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
     const resultId = messageId("result");
     const { chainId, hop, roomId, requesterBotId } = task;
     const now = new Date().toISOString();
-    const parent = task.parentTaskId ? getTask(task.parentTaskId) : undefined;
+    // A goal's child wakes its owner like a requester with no parent, and the goal stays waiting.
+    const linked = task.parentTaskId ? getTask(task.parentTaskId) : undefined;
+    const parent = linked && !isGoal(linked.id) ? linked : undefined;
     // The task itself is still active here.
     const siblings = activeChildren(task.parentTaskId, { requesterBotId, chainId }) - 1;
     if (parent?.status === "waiting" && (status !== "done" || siblings === 0)) {
@@ -368,7 +390,9 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
     if (scope) {
       const back = { chainId, hop, depth: Math.max(task.depth - 1, 0) };
       const hadSiblings =
-        !parent && Count.parse(countSiblings.get(null, requesterBotId, chainId, task.id)).count > 0;
+        !parent &&
+        Count.parse(countSiblings.get(task.parentTaskId, requesterBotId, chainId, task.id)).count >
+          0;
       const key = `${hadSiblings ? "children_completed" : "result"}:${task.id}`;
       deliver.wake(scope.scopeId, key, attended, back);
     }
@@ -439,7 +463,7 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
   // children out or a timer set leaves it waiting for the run they wake.
   function endRunTask(run: Pick<Run, "id" | "botId" | "taskId">, status: EndStatus, text: string) {
     const task = run.taskId ? getTask(run.taskId) : undefined;
-    if (task?.status !== "open" || task.ownerBotId !== run.botId) {
+    if (task?.status !== "open" || task.ownerBotId !== run.botId || isGoal(task.id)) {
       return;
     }
     const children = activeChildren(task.id, { requesterBotId: run.botId, chainId: task.chainId });
@@ -626,13 +650,58 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
 
     activeChildren,
     holdsTask,
+    isGoal,
+    openChildren: (taskId: string) => Count.parse(countOpenChildren.get(taskId)).count,
+
+    // Inside the caller's transaction. A repeated delivery key returns the goal it made.
+    insertGoal: (input: {
+      botId: string;
+      roomId: string;
+      title: string;
+      successCriteria: string | null;
+      parentRunId: string | null;
+      deliveryKey: string;
+    }) => {
+      const existing = selectByKey.get(input.deliveryKey);
+      if (existing) {
+        return { task: TaskRow.parse(existing), created: false };
+      }
+      const { botId, roomId, title, successCriteria, parentRunId, deliveryKey } = input;
+      const now = new Date().toISOString();
+      const id = NodeCrypto.randomUUID();
+      const row = insertGoal.get(
+        id,
+        parentRunId,
+        botId,
+        roomId,
+        title,
+        deliveryKey,
+        successCriteria,
+        now,
+      );
+      return { task: changed(row), created: true };
+    },
+
+    // Inside the caller's transaction. Undefined once the goal has ended.
+    editGoal: (
+      id: string,
+      fields: {
+        title: string;
+        successCriteria: string | null;
+        status: "waiting" | "done" | "cancelled";
+      },
+    ) => {
+      const now = new Date().toISOString();
+      const row = updateGoalRow.get(fields.title, fields.successCriteria, fields.status, now, id);
+      return row ? changed(row) : undefined;
+    },
     createdByRun: (runId: string) => Count.parse(countForRun.get(runId)).count,
 
     // Inside the caller's transaction. A fired timer queues its waiting task rather than opening
     // it, so the busy and unanswered-DM checks still apply. False when the task isn't waiting.
     resumeHeld: (taskId: string, timer: Timer) => {
       const task = getTask(taskId);
-      if (task?.status !== "waiting") {
+      if (task?.status !== "waiting" || isGoal(taskId)) {
         return false;
       }
       changed(setStatus.get("queued", JSON.stringify(timer), new Date().toISOString(), taskId));
@@ -644,7 +713,7 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
     // waiting on nothing.
     releaseIfUnheld: (taskId: string) => {
       const task = getTask(taskId);
-      if (task?.status !== "waiting" || holdsTask(taskId)) {
+      if (task?.status !== "waiting" || holdsTask(taskId) || isGoal(taskId)) {
         return;
       }
       if (activeChildren(taskId, { requesterBotId: task.ownerBotId, chainId: task.chainId }) > 0) {

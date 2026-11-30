@@ -70,6 +70,8 @@ const beeTools = [
   "read_bot_activity",
   "ask_user",
   "create_routine",
+  "create_goal",
+  "update_goal",
   "schedule_wakeup",
   "wait_until",
   "report_progress",

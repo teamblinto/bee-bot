@@ -45,6 +45,7 @@ import { openTakeovers } from "./takeovers.ts";
 import { openTeamRequests } from "./teamRequests.ts";
 import { openEffects } from "./effects.ts";
 import { openEgress } from "./egress.ts";
+import { responsibilityFrame } from "./goals.ts";
 import { type BotLaunch, workingFolder } from "./engine.ts";
 import { openIngest } from "./ingest.ts";
 import {
@@ -2026,11 +2027,14 @@ export function openEventStore(dataDir: string) {
     "SELECT MAX(created_at) AS at FROM messages WHERE author = 'human'",
   );
   const deleteRoutineRow = db.prepare("DELETE FROM routines WHERE id = ?");
-  // The task a bot's wakeup holds: the one its creating run worked on.
+  // The task a bot's wakeup holds: the one its creating run worked on. A goal is never held.
   const selectWakeupTask = db.prepare(
     `SELECT u.task_id AS taskId FROM routines r JOIN runs u ON u.id = r.created_by_run_id
-     WHERE r.id = ? AND r.kind = 'once' AND u.task_id IS NOT NULL`,
+     WHERE r.id = ? AND r.kind = 'once' AND u.task_id IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM routines g WHERE g.task_id = u.task_id)`,
   );
+  const selectGoalRoutine = db.prepare(`SELECT ${routineColumns} FROM routines WHERE task_id = ?`);
+  const linkRoutine = db.prepare("UPDATE routines SET task_id = ? WHERE id = ?");
   const firingColumns = `id, routine_id AS routineId, slot, status, reason,
     missed_before AS missedBefore, attempts, retry_at AS retryAt, created_at AS createdAt,
     decided_at AS decidedAt`;
@@ -2715,6 +2719,11 @@ export function openEventStore(dataDir: string) {
     const row = selectRoutine.get(id);
     return row ? RoutineRow.parse(row) : undefined;
   };
+  const getGoal = (taskId: string) => {
+    const task = tasks.getTask(taskId);
+    const row = selectGoalRoutine.get(taskId);
+    return task && row ? { task, routine: RoutineRow.parse(row) } : undefined;
+  };
   const wakeupTask = (routineId: string) =>
     z.object({ taskId: z.string() }).optional().parse(selectWakeupTask.get(routineId))?.taskId;
 
@@ -3159,10 +3168,27 @@ export function openEventStore(dataDir: string) {
       emit({ type: "firing.changed", firing: started });
       markRoutineAttempt.run(now, routine.id);
       emit({ type: "routine.changed", routine: RoutineRow.parse(selectRoutine.get(routine.id)) });
-      const body = routineBody(routine, firing.slot, lateMs);
+      const goal = routine.taskId ? tasks.getTask(routine.taskId) : undefined;
+      const body = goal
+        ? responsibilityFrame({
+            goalId: goal.id,
+            title: goal.goal,
+            successCriteria: goal.doneWhen,
+            slot: firing.slot,
+            timezone: routine.timezone,
+            lateMinutes: Math.round(lateMs / 60_000),
+            progressAt: goal.progressAt,
+            openChildren: tasks.openChildren(goal.id),
+          })
+        : routineBody(routine, firing.slot, lateMs);
       if (held) {
         tasks.resumeHeld(taskId, { source: "routine", id: messageId, body });
-      } else if (postMessage({ id: messageId, roomId, body, attended }, "routine") !== "sent") {
+      } else if (
+        postMessage(
+          { id: messageId, roomId, body, attended, ...(goal && { taskId: goal.id }) },
+          "routine",
+        ) !== "sent"
+      ) {
         throw new Error(`firing ${id} could not post its message`);
       }
       return "started";
@@ -3574,6 +3600,119 @@ export function openEventStore(dataDir: string) {
           tasks.releaseIfUnheld(taskId);
         }
         return changes > 0;
+      }),
+    getGoal,
+    // One write, so a replayed tool call finds the goal its key made and spends nothing.
+    createGoal: (input: {
+      botId: string;
+      title: string;
+      successCriteria: string | null;
+      cron: string;
+      timezone: string;
+      createdByRunId: string | null;
+      approved: boolean;
+    }) =>
+      transaction(() => {
+        const { botId, title, successCriteria, cron, timezone, createdByRunId, approved } = input;
+        const roomId = z.string().parse(getBot(botId)?.roomId);
+        const digest = NodeCrypto.createHash("sha256").update(title).digest("hex");
+        const { task, created } = tasks.insertGoal({
+          botId,
+          roomId,
+          title,
+          successCriteria,
+          parentRunId: createdByRunId,
+          deliveryKey: `goal:${createdByRunId ?? "owner"}:${digest}`,
+        });
+        if (!created) {
+          return { task, routine: RoutineRow.parse(selectGoalRoutine.get(task.id)) };
+        }
+        const now = new Date().toISOString();
+        const id = NodeCrypto.randomUUID();
+        insertRoutine.run(
+          id,
+          botId,
+          title,
+          title,
+          cron,
+          timezone,
+          approved ? 1 : 0,
+          null,
+          approved ? nextSlot(input, now) : null,
+          createdByRunId,
+          approved ? now : null,
+          now,
+        );
+        linkRoutine.run(task.id, id);
+        const routine = RoutineRow.parse(selectRoutine.get(id));
+        emit({ type: "routine.changed", routine });
+        return { task, routine };
+      }),
+    // Only `done` or `cancelled` ends a goal, and its routine stops with it. Resuming turns the
+    // routine back on only once the owner approved it.
+    updateGoal: (input: {
+      goalId: string;
+      title?: string | undefined;
+      successCriteria?: string | null | undefined;
+      cron?: string | undefined;
+      timezone?: string | undefined;
+      status?: "active" | "paused" | "done" | "cancelled" | undefined;
+    }) =>
+      transaction(() => {
+        const current = getGoal(input.goalId);
+        if (!current) {
+          return "not_found" as const;
+        }
+        if (current.task.status !== "waiting") {
+          return "goal_closed" as const;
+        }
+        const { status } = input;
+        const ends = status === "done" || status === "cancelled";
+        const title = input.title ?? current.task.goal;
+        const task = tasks.editGoal(input.goalId, {
+          title,
+          successCriteria:
+            input.successCriteria === undefined ? current.task.doneWhen : input.successCriteria,
+          status: ends ? status : "waiting",
+        });
+        if (!task) {
+          return "goal_closed" as const;
+        }
+        const was = current.routine;
+        const enabled =
+          ends || status === "paused"
+            ? false
+            : status === "active"
+              ? was.approvedAt !== null
+              : was.enabled;
+        const fields = {
+          cron: input.cron ?? z.string().parse(was.cron),
+          timezone: input.timezone ?? was.timezone,
+        };
+        let next = was.nextFireAt;
+        if (
+          fields.cron !== was.cron ||
+          fields.timezone !== was.timezone ||
+          enabled !== was.enabled
+        ) {
+          next = enabled ? nextSlot(fields, new Date().toISOString()) : null;
+          endOpenFiring(was.id, "skipped", "disabled");
+          resetRoutineHealth.run(was.id);
+        }
+        const { skipIfLaterMins } = was;
+        updateRoutineFields.run(
+          title,
+          title,
+          fields.cron,
+          fields.timezone,
+          enabled ? 1 : 0,
+          skipIfLaterMins,
+          next,
+          was.id,
+        );
+        const routine = RoutineRow.parse(selectRoutine.get(was.id));
+        emit({ type: "routine.changed", routine });
+        return { task, routine };
       }),
     scheduleWakeup: (
       input: {
