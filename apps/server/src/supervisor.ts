@@ -176,6 +176,7 @@ export function createSupervisor({
   >();
   let closing = false;
   let pumping = false;
+  let dirty = false;
   let timer: NodeJS.Timeout | undefined;
 
   store.recover(bootId, (run, at) => {
@@ -548,6 +549,7 @@ export function createSupervisor({
       return;
     }
     pumping = true;
+    dirty = false;
     const now = new Date().toISOString();
     try {
       store.clearExpiredBlocks(now);
@@ -581,9 +583,9 @@ export function createSupervisor({
     }
     try {
       const due = store.nextDueAt(new Date().toISOString());
-      schedule(
-        due === null ? maxIdleMs : Math.min(Math.max(Date.parse(due) - Date.now(), 0), maxIdleMs),
-      );
+      const delay =
+        due === null ? maxIdleMs : Math.min(Math.max(Date.parse(due) - Date.now(), 0), maxIdleMs);
+      schedule(dirty ? Math.min(delay, observeMs) : delay);
     } catch (error) {
       console.error(error);
       schedule(maxIdleMs);
@@ -596,9 +598,12 @@ export function createSupervisor({
     timer.unref();
   }
 
-  // Writes from inside the pump are already acted on, and the pump reschedules itself at its end.
+  // A write from inside the pump brings its next run within a second, not at once, so a pump that
+  // always writes can't loop hot.
   store.onEvent(() => {
-    if (!pumping && !closing) {
+    if (pumping) {
+      dirty = true;
+    } else if (!closing) {
       schedule(0);
     }
   });
