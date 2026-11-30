@@ -8,7 +8,7 @@ const maxStaggerSecs = 300;
 // Past this, a card is a catch-up rather than a slightly late tick.
 const lateGraceMs = 10 * 60_000;
 // Claude Desktop catches up on the last 7 days. Past the same span, Bee assumes nobody is there.
-const ownerAwayMs = 7 * day;
+export const ownerAwayMs = 7 * day;
 // Rakazo retries a failed routine after 12 minutes.
 const retryDelayMs = 12 * 60_000;
 // Rakazo stops at 8, but each attempt here costs the owner a click.

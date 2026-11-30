@@ -553,10 +553,9 @@ export function createSupervisor({
     const now = new Date().toISOString();
     try {
       store.clearExpiredBlocks(now);
-      store.fireDueRoutines(
-        now,
-        (botId) => boxesReady() && store.getBot(botId)?.boundary === "box",
-      );
+      const runsItself = (botId: string) => boxesReady() && store.getBot(botId)?.boundary === "box";
+      store.fireDueRoutines(now, runsItself);
+      store.fireNudges(now, runsItself);
       store.meetings.tick(now, attended());
       waits.tick(now);
       store.continuations.expireContinuations();

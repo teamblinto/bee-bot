@@ -246,3 +246,92 @@ describe("goals", () => {
     expect(store.tasks.getTask(task.id)?.status).toBe("waiting");
   });
 });
+
+describe("stale-work nudge", () => {
+  const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+  // A board task with no routine: a goal's task once its link is gone.
+  const ownTask = (botId: string, title: string) => {
+    const { task, routine } = store.createGoal({ ...goalFields, title, botId });
+    exec("DELETE FROM routines WHERE id = ?", routine.id);
+    return task;
+  };
+  // The owner was here recently, in another bot's DM so this one has no wake of its own.
+  const ownerSpeaks = () => {
+    const other = bot("Other");
+    store.sendMessage({
+      id: crypto.randomUUID(),
+      roomId: other.roomId,
+      body: "hi",
+      attended: true,
+    });
+  };
+  const nudges = () => store.state().messages.filter((m) => m.id.startsWith("nudge:"));
+
+  it("nudges a bot once a day about tasks idle over 24 hours", () => {
+    const ada = bot("Ada");
+    ownerSpeaks();
+    const task = ownTask(ada.id, "Tidy the backlog");
+    exec("UPDATE tasks SET created_at = ? WHERE id = ?", hoursAgo(25), task.id);
+    const now = new Date().toISOString();
+    store.fireNudges(now, () => true);
+    store.fireNudges(now, () => true);
+    const sent = nudges();
+    expect(sent.map((m) => m.id)).toEqual([`nudge:${ada.id}:${now.slice(0, 10)}`]);
+    expect(sent[0]?.body).toContain(task.id);
+    expect(sent[0]?.body).toMatch(/^\[Daily check-in\]/);
+    expect(pendingKeys(ada.id)).toEqual([`message:nudge:${ada.id}:${now.slice(0, 10)}`]);
+  });
+
+  it("skips goals, fresh tasks and bots that can't run alone", () => {
+    const ada = bot("Ada");
+    ownerSpeaks();
+    const { task: goal } = store.createGoal({ ...goalFields, botId: ada.id });
+    const fresh = ownTask(ada.id, "Fresh work");
+    exec("UPDATE tasks SET created_at = ? WHERE id = ?", hoursAgo(48), goal.id);
+    exec(
+      "UPDATE tasks SET created_at = ?, progress_at = ? WHERE id = ?",
+      hoursAgo(48),
+      hoursAgo(1),
+      fresh.id,
+    );
+    store.fireNudges(new Date().toISOString(), () => true);
+    expect(nudges()).toEqual([]);
+
+    exec("UPDATE tasks SET progress_at = ? WHERE id = ?", hoursAgo(30), fresh.id);
+    store.fireNudges(new Date().toISOString(), () => false);
+    expect(nudges()).toEqual([]);
+  });
+
+  it("is no sign the owner is back, and doesn't resume routines paused while away", () => {
+    const ada = bot("Ada");
+    ownerSpeaks();
+    const task = ownTask(ada.id, "Tidy the backlog");
+    exec("UPDATE tasks SET created_at = ? WHERE id = ?", hoursAgo(25), task.id);
+    const { routine } = store.createGoal({ ...goalFields, botId: ada.id });
+    exec("UPDATE routines SET paused_reason = 'owner_away' WHERE id = ?", routine.id);
+    store.fireNudges(new Date().toISOString(), () => true);
+    expect(nudges()).toHaveLength(1);
+    expect(store.state().routines.find((r) => r.id === routine.id)?.pausedReason).toBe(
+      "owner_away",
+    );
+
+    exec("UPDATE messages SET created_at = ? WHERE id NOT LIKE 'nudge:%'", hoursAgo(8 * 24));
+    const tomorrow = new Date(Date.now() + 24 * 3_600_000).toISOString();
+    store.fireNudges(tomorrow, () => true);
+    expect(nudges()).toHaveLength(1);
+  });
+
+  it("a human message doesn't join a pending nudge's restricted turn", () => {
+    const ada = bot("Ada");
+    ownerSpeaks();
+    const task = ownTask(ada.id, "Tidy the backlog");
+    exec("UPDATE tasks SET created_at = ? WHERE id = ?", hoursAgo(25), task.id);
+    store.fireNudges(new Date().toISOString(), () => true);
+    const id = crypto.randomUUID();
+    store.sendMessage({ id, roomId: ada.roomId, body: "status?", attended: false });
+    expect(pendingKeys(ada.id)).toEqual([`message:${id}`]);
+    const run = start(ada.id);
+    expect(run.prompt).toContain("status?");
+    expect(run.prompt).toContain("[Daily check-in]");
+  });
+});

@@ -45,7 +45,7 @@ import { openTakeovers } from "./takeovers.ts";
 import { openTeamRequests } from "./teamRequests.ts";
 import { openEffects } from "./effects.ts";
 import { openEgress } from "./egress.ts";
-import { responsibilityFrame } from "./goals.ts";
+import { nudgeFrame, responsibilityFrame } from "./goals.ts";
 import { type BotLaunch, workingFolder } from "./engine.ts";
 import { openIngest } from "./ingest.ts";
 import {
@@ -68,7 +68,7 @@ import { openConnectors, reservedSlug, slugFrom } from "./connectors.ts";
 import { isNoResponse, noResponse, route } from "./routing.ts";
 import { type ChainPoint, inboundText, openTasks } from "./tasks.ts";
 import { openWaits } from "./waits.ts";
-import { attemptOutcome, slotOutcome, staggerMs } from "./routinePolicy.ts";
+import { attemptOutcome, ownerAwayMs, slotOutcome, staggerMs } from "./routinePolicy.ts";
 import { dueSlot, nextSlot } from "./routines.ts";
 import { mergeWindows, type UsageProbe, type WindowUpdate } from "./usage.ts";
 import { apiKeyName, openVaultEntries } from "./vault.ts";
@@ -1720,6 +1720,11 @@ export function openEventStore(dataDir: string) {
   const cancelPendingWakes = db.prepare(
     "UPDATE wakes SET status = 'done' WHERE bot_id = ? AND status = 'pending'",
   );
+  // A human's message is never served by a nudge's restricted turn.
+  const retireNudgeWake = db.prepare(
+    `UPDATE wakes SET status = 'done'
+     WHERE scope_id = ? AND status = 'pending' AND idempotency_key LIKE 'message:nudge:%'`,
+  );
   const cancelWakesByKey = db.prepare(
     "UPDATE wakes SET status = 'done' WHERE status = 'pending' AND idempotency_key LIKE ? || '%'",
   );
@@ -2024,7 +2029,14 @@ export function openEventStore(dataDir: string) {
   const setSetupFailures = db.prepare("UPDATE routines SET setup_failures = ? WHERE id = ?");
   const markRoutineAttempt = db.prepare("UPDATE routines SET last_attempt_at = ? WHERE id = ?");
   const selectLastHumanMessage = db.prepare(
-    "SELECT MAX(created_at) AS at FROM messages WHERE author = 'human'",
+    "SELECT MAX(created_at) AS at FROM messages WHERE author = 'human' AND id NOT LIKE 'nudge:%'",
+  );
+  const selectStaleTasks = db.prepare(
+    `SELECT id, goal, status, COALESCE(progress_at, created_at) AS lastProgress FROM tasks t
+     WHERE owner_bot_id = ? AND status IN ('open', 'waiting', 'needs_input') AND fork = 0
+       AND NOT EXISTS (SELECT 1 FROM routines r WHERE r.task_id = t.id)
+       AND COALESCE(progress_at, created_at) < ?
+     ORDER BY lastProgress LIMIT 10`,
   );
   const deleteRoutineRow = db.prepare("DELETE FROM routines WHERE id = ?");
   // The task a bot's wakeup holds: the one its creating run worked on. A goal is never held.
@@ -2617,8 +2629,12 @@ export function openEventStore(dataDir: string) {
       // notice is no sign the owner is back, and it waits out the no-progress backoff.
       addMessage(message, mentions);
       attachmentStore.claim(message.id, room.id, attachmentIds);
-      if (source !== "wait") {
+      const nudge = input.id.startsWith("nudge:");
+      if (source !== "wait" && !nudge) {
         resumeRoutines();
+      }
+      if (!nudge) {
+        retireNudgeWake.run(scope.id);
       }
       const pending = selectPendingWake.get(scope.id, input.attended ? 1 : 0);
       const taskId = input.taskId ?? null;
@@ -3776,6 +3792,46 @@ export function openEventStore(dataDir: string) {
           }
         } catch (error) {
           console.error(`beebotd: firing ${id} failed to start`, error);
+        }
+      }
+    },
+
+    // Once a day per bot, by message id, so a restart doesn't send a second one.
+    fireNudges: (now: string, runsItself: (botId: string) => boolean) => {
+      const lastMessage = LastActivity.parse(selectLastHumanMessage.get()).at;
+      if (!lastMessage || Date.parse(now) - Date.parse(lastMessage) > ownerAwayMs) {
+        return;
+      }
+      const since = new Date(Date.parse(now) - 24 * 60 * 60_000).toISOString();
+      const stale = z.array(
+        z.object({
+          id: z.string(),
+          goal: z.string(),
+          status: z.string(),
+          lastProgress: z.string(),
+        }),
+      );
+      for (const bot of z.array(BotRow).parse(selectBots.all())) {
+        const id = `nudge:${bot.id}:${now.slice(0, 10)}`;
+        if (
+          bot.archivedAt ||
+          bot.status === "paused" ||
+          selectMessage.get(id) ||
+          selectActiveRun.get(bot.id) ||
+          !runsItself(bot.id)
+        ) {
+          continue;
+        }
+        try {
+          const tasks = stale.parse(selectStaleTasks.all(bot.id, since));
+          if (tasks.length > 0) {
+            const body = nudgeFrame(tasks);
+            transaction(() =>
+              postMessage({ id, roomId: bot.roomId, body, attended: false }, "routine"),
+            );
+          }
+        } catch (error) {
+          console.error(`beebotd: nudge for ${bot.id} failed`, error);
         }
       }
     },
