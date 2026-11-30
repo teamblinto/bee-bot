@@ -29,6 +29,7 @@ import { createBoxService, defaultBoxMachine, nativePodman, podmanMachine } from
 import { createCdpBrowserRuntime } from "./browserCdp.ts";
 import {
   createBoxEngineProbe,
+  createClaudeQuick,
   createClaudeRunTurn,
   createClaudeSummarize,
   probeEngine,
@@ -233,6 +234,9 @@ async function boot(bootstrap: Bootstrap, cell?: Cell) {
   if (hostControl && !cuaDriver) {
     console.error("beebotd: no cua-driver, so bots on This PC move the owner's own pointer");
   }
+  const quickOptions = serverMode
+    ? undefined
+    : { command: claudeCommand, dataDir, clock, lane: () => store.accountLane("claude") };
   const server = await startServer({
     ...bootstrap,
     store,
@@ -265,14 +269,8 @@ async function boot(bootstrap: Bootstrap, cell?: Cell) {
       ? undefined
       : (lane, onModels) => probeCodex(codexCommand, dataDir, lane, onModels),
     probeUsage: serverMode ? undefined : (onModels) => probeUsage(claudeCommand, dataDir, onModels),
-    summarize: serverMode
-      ? undefined
-      : createClaudeSummarize({
-          command: claudeCommand,
-          dataDir,
-          clock,
-          lane: () => store.accountLane("claude"),
-        }),
+    summarize: quickOptions && createClaudeSummarize(quickOptions),
+    quick: quickOptions && createClaudeQuick(quickOptions),
     box,
     boxes,
     browserRuntime: createCdpBrowserRuntime(boxes.sidecar),

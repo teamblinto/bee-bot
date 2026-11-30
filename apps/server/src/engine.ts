@@ -158,6 +158,11 @@ export const cliVersion = (text: string) =>
 export const spawnMissing = (error: unknown) =>
   (error as { code?: unknown } | undefined)?.code === "ENOENT";
 
+export type Quick = (
+  ask: { system: string; prompt: string; timeoutMs: number },
+  signal: AbortSignal,
+) => Promise<string | undefined>;
+
 export type ToolStart = { id: string; name: string; detail: string | null };
 export type ThinkingState = { active: boolean; text: string };
 

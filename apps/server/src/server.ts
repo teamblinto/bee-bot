@@ -59,7 +59,7 @@ import {
 import type { BoxOptions } from "./boxEngine.ts";
 import { preToolUsePath, staticClaudeModels } from "./claude.ts";
 import { staticCodexModels } from "./codex.ts";
-import { fakeRunTurn, type RunTurn, workingFolder, workspacePath } from "./engine.ts";
+import { fakeRunTurn, type Quick, type RunTurn, workingFolder, workspacePath } from "./engine.ts";
 import { callBotTool, shareFile } from "./botTools.ts";
 import { outbox, probeFile } from "./boxRuntime.ts";
 import { type Decide, decide as policyDecide } from "./broker.ts";
@@ -169,6 +169,7 @@ type Options = Pick<Bootstrap, "port" | "token" | "dataDir" | "allowedOrigins" |
   runTurn?: RunTurn;
   probeUsage?: ((onModels: (models: EngineModel[]) => void) => Promise<UsageProbe>) | undefined;
   summarize?: Summarize | undefined;
+  quick?: Quick | undefined;
   // Where Claude Code keeps its transcripts.
   projectsDir?: string | undefined;
   usageRefreshGapMs?: number | undefined;
