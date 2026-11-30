@@ -45,7 +45,7 @@ export function RoutineCard({
   }
 
   const disabled = busy || !connected;
-  const title = routineReadyLine(routine.name);
+  const title = routine.taskId ? `Goal check: ${routine.name}` : routineReadyLine(routine.name);
   return (
     <article
       ref={card}

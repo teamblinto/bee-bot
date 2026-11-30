@@ -18,6 +18,7 @@ import {
   presetOf,
   type Repeat,
   repeats,
+  type SchedulePreset,
   scheduleLine,
 } from "../routineSchedule";
 import { postCommand } from "../serverConnection";
@@ -66,6 +67,69 @@ function Switch({
         className={`absolute top-0.5 size-3.5 rounded-full bg-card transition-[left] ${on ? "left-4" : "left-0.5"}`}
       />
     </button>
+  );
+}
+
+export function ScheduleFields({
+  preset,
+  tried,
+  onChange,
+}: {
+  preset: SchedulePreset;
+  tried: boolean;
+  onChange: (preset: SchedulePreset) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-end gap-3">
+        <label className={`${fieldLabelClass} min-w-40 flex-1`}>
+          Repeats
+          <select
+            className="field font-normal"
+            value={preset.repeat}
+            onChange={(event) =>
+              onChange({
+                ...preset,
+                repeat: repeats.find((repeat) => repeat === event.target.value) ?? "daily",
+              })
+            }
+          >
+            {repeats.map((repeat) => (
+              <option key={repeat} value={repeat}>
+                {repeatLabels[repeat]}
+              </option>
+            ))}
+          </select>
+        </label>
+        {preset.repeat === "weekly" && (
+          <label className={`${fieldLabelClass} w-36`}>
+            Day
+            <select
+              className="field font-normal"
+              value={preset.day}
+              onChange={(event) => onChange({ ...preset, day: Number(event.target.value) })}
+            >
+              {dayNames.map((day, index) => (
+                <option key={day} value={index}>
+                  {day}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label className={`${fieldLabelClass} w-30`}>
+          Time
+          <input
+            type="time"
+            className="field font-normal"
+            aria-invalid={tried && !preset.time}
+            value={preset.time}
+            onChange={(event) => onChange({ ...preset, time: event.target.value })}
+          />
+        </label>
+      </div>
+      {preset.time && <p className={metaClass}>{cronLine(presetCron(preset))}</p>}
+    </div>
   );
 }
 
@@ -232,56 +296,7 @@ export function RoutinesPanel({
               <FieldError id="routine-prompt-error">Tell {bot.name} what to do.</FieldError>
             )}
           </label>
-          <div className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-end gap-3">
-              <label className={`${fieldLabelClass} min-w-40 flex-1`}>
-                Repeats
-                <select
-                  className="field font-normal"
-                  value={preset.repeat}
-                  onChange={(event) =>
-                    setPreset({
-                      ...preset,
-                      repeat: repeats.find((repeat) => repeat === event.target.value) ?? "daily",
-                    })
-                  }
-                >
-                  {repeats.map((repeat) => (
-                    <option key={repeat} value={repeat}>
-                      {repeatLabels[repeat]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {preset.repeat === "weekly" && (
-                <label className={`${fieldLabelClass} w-36`}>
-                  Day
-                  <select
-                    className="field font-normal"
-                    value={preset.day}
-                    onChange={(event) => setPreset({ ...preset, day: Number(event.target.value) })}
-                  >
-                    {dayNames.map((day, index) => (
-                      <option key={day} value={index}>
-                        {day}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              <label className={`${fieldLabelClass} w-30`}>
-                Time
-                <input
-                  type="time"
-                  className="field font-normal"
-                  aria-invalid={tried && !preset.time}
-                  value={preset.time}
-                  onChange={(event) => setPreset({ ...preset, time: event.target.value })}
-                />
-              </label>
-            </div>
-            {preset.time && <p className={metaClass}>{cronLine(presetCron(preset))}</p>}
-          </div>
+          <ScheduleFields preset={preset} tried={tried} onChange={setPreset} />
           <label className={fieldLabelClass}>
             Skip if late
             <select
