@@ -6,6 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { initiatorOf } from "./audit.ts";
+import { botTools } from "./botTools.ts";
+import { ruleFor } from "./broker.ts";
 import { auditQuery } from "./policy.ts";
 import { type EventStore, migrate, migrations, openEventStore } from "./store.ts";
 
@@ -108,10 +110,16 @@ describe("turn scope", () => {
     expect(lastAudit()).toMatchObject({ status: "deny", reason: "turn_scope", tool: "delegate" });
   });
 
-  it("a fork turn can't fork", () => {
+  it("a normal turn can fork, and a fork turn can't", () => {
+    store.setAccountConcurrency("fake", 2);
+    expect(store.policy.check(startRun().run, "run_fork", {}).kind).toBe("allow");
     const run = keyRun(`task:fork:${crypto.randomUUID()}`);
     expect(store.policy.check(run, "run_fork", {})).toEqual(turnScope);
     expect(store.policy.check(run, "delegate", {}).kind).toBe("allow");
+  });
+
+  it("every bot tool has a rule, since the broker refuses unlisted tools", () => {
+    expect(botTools.map(({ name }) => name).filter((name) => !ruleFor(name))).toEqual([]);
   });
 });
 

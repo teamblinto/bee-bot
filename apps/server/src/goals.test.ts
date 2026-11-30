@@ -334,4 +334,39 @@ describe("stale-work nudge", () => {
     expect(run.prompt).toContain("status?");
     expect(run.prompt).toContain("[Daily check-in]");
   });
+
+  it("a human message cancels a nudge run still waiting to start", () => {
+    const ada = bot("Ada");
+    ownerSpeaks();
+    const task = ownTask(ada.id, "Tidy the backlog");
+    exec("UPDATE tasks SET created_at = ? WHERE id = ?", hoursAgo(25), task.id);
+    store.fireNudges(new Date().toISOString(), () => true);
+    const wake = store.dueWakes(new Date().toISOString()).find((due) => due.botId === ada.id);
+    store.queueRun(wake ?? expect.fail("no nudge wake"));
+    const nudgeRun = store.queuedRuns().find((run) => run.botId === ada.id);
+    const id = crypto.randomUUID();
+    store.sendMessage({ id, roomId: ada.roomId, body: "status?", attended: false });
+    expect(runOf(nudgeRun?.id ?? "")?.status).toBe("Cancelled");
+    expect(pendingKeys(ada.id)).toEqual([`message:${id}`]);
+    const run = start(ada.id);
+    expect(run.prompt).toContain("status?");
+    expect(run.prompt).toContain("[Daily check-in]");
+    expect(store.tasks.runGrant(run.id)?.source).toBe("human");
+  });
+
+  it("a task result retires a pending nudge", () => {
+    const ada = bot("Ada");
+    const ben = bot("Ben");
+    store.rooms.createGroupRoom({ name: "Team", memberIds: [ada.id, ben.id] });
+    store.sendMessage({ id: crypto.randomUUID(), roomId: ada.roomId, body: "go", attended: true });
+    const adaRun = start(ada.id);
+    const { task_id: asked } = call(adaRun, "delegate", { to: "Ben", goal: "Look." });
+    finish(adaRun.id, "Asked Ben.");
+    const task = ownTask(ada.id, "Tidy the backlog");
+    exec("UPDATE tasks SET created_at = ? WHERE id = ?", hoursAgo(25), task.id);
+    store.fireNudges(new Date().toISOString(), () => true);
+    expect(nudges()).toHaveLength(1);
+    finish(start(ben.id).id, "Looked.");
+    expect(pendingKeys(ada.id)).toEqual([`result:${String(asked)}`]);
+  });
 });

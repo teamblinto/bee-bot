@@ -1606,16 +1606,21 @@ export function openEventStore(dataDir: string) {
     `SELECT m.author, m.body, b.name, m.created_at AS createdAt FROM messages m
      LEFT JOIN bots b ON b.id = m.bot_id WHERE m.room_id = ? ORDER BY m.event_seq DESC LIMIT ?`,
   );
-  // The sender's latest run is the one posting: a reply, a send, a delegation or a result.
+  // A fork's result comes from the fork's run. Anything else comes from the main lane's latest
+  // run, or from a running fork, which posts through its tools.
   const taintFromSender = db.prepare(
-    `UPDATE messages SET tainted = 1 WHERE id = ? AND EXISTS (
+    `UPDATE messages SET tainted = 1 WHERE id = ?1 AND EXISTS (
        SELECT 1 FROM runs r JOIN scopes s ON s.id = r.scope_id
-       WHERE r.id = (SELECT id FROM runs WHERE bot_id = ? ORDER BY rowid DESC LIMIT 1)
-         AND s.tainted = 1)`,
+       WHERE s.tainted = 1 AND CASE WHEN ?1 LIKE 'fork:%:result'
+         THEN r.id = (SELECT id FROM runs WHERE fork = 1
+           AND task_id = substr(?1, 6, length(?1) - 12) ORDER BY rowid DESC LIMIT 1)
+         ELSE r.id = (SELECT id FROM runs WHERE bot_id = ?2 AND fork = 0
+             ORDER BY rowid DESC LIMIT 1)
+           OR (r.bot_id = ?2 AND r.fork = 1 AND r.status = 'Running') END)`,
   );
   const selectTaintedInput = db.prepare(
     `SELECT 1 FROM messages WHERE room_id = ? AND event_seq > ? AND event_seq <= ?
-       AND author = 'bot' AND bot_id <> ? AND tainted = 1 LIMIT 1`,
+       AND author = 'bot' AND (bot_id <> ? OR id LIKE 'fork:%') AND tainted = 1 LIMIT 1`,
   );
   // A tainted bot's text is untrusted input: leg A, and the memory gate's flag.
   const taintScope = db.prepare("UPDATE scopes SET tainted = 1, legs_untrusted = 1 WHERE id = ?");
@@ -1732,6 +1737,10 @@ export function openEventStore(dataDir: string) {
   const retireNudgeWake = db.prepare(
     `UPDATE wakes SET status = 'done'
      WHERE scope_id = ? AND status = 'pending' AND idempotency_key LIKE 'message:nudge:%'`,
+  );
+  const selectQueuedNudgeRuns = db.prepare(
+    `SELECT r.id FROM runs r JOIN wakes w ON w.id = r.wake_id
+     WHERE r.scope_id = ? AND r.status = 'Queued' AND w.idempotency_key LIKE 'message:nudge:%'`,
   );
   const cancelWakesByKey = db.prepare(
     "UPDATE wakes SET status = 'done' WHERE status = 'pending' AND idempotency_key LIKE ? || '%'",
@@ -2415,6 +2424,17 @@ export function openEventStore(dataDir: string) {
     emit({ type: "approval.changed", approval });
   }
 
+  // A run's input is pinned only when it starts, so one still queued would take the new input
+  // into the nudge's restricted turn. A running one leaves the new input to its own wake.
+  function retireNudge(scopeId: string) {
+    retireNudgeWake.run(scopeId);
+    for (const { id } of z.array(IdRow).parse(selectQueuedNudgeRuns.all(scopeId))) {
+      const run = RunRow.parse(endQueuedRun.get("Cancelled", null, new Date().toISOString(), id));
+      recordRun(run);
+      tasks.settleRun(run, "cancelled", "");
+    }
+  }
+
   function addWake(
     scope: Scope,
     key: string,
@@ -2426,6 +2446,9 @@ export function openEventStore(dataDir: string) {
     // An archived bot never runs, so nothing may queue work for it.
     if (isArchived(scope.botId)) {
       return;
+    }
+    if (!key.startsWith("message:nudge:")) {
+      retireNudge(scope.id);
     }
     insertWake.run(
       NodeCrypto.randomUUID(),
@@ -2660,7 +2683,7 @@ export function openEventStore(dataDir: string) {
         resumeRoutines();
       }
       if (!nudge) {
-        retireNudgeWake.run(scope.id);
+        retireNudge(scope.id);
       }
       const pending = selectPendingWake.get(scope.id, input.attended ? 1 : 0);
       const taskId = input.taskId ?? null;

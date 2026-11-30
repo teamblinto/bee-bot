@@ -241,6 +241,86 @@ describe("forks", () => {
     expect(runOf(forkA.id)?.status).toBe("Cancelled");
     expect(store.tasks.getTask(a)?.status).toBe("cancelled");
     expect(store.tasks.getTask(b)?.status).toBe("cancelled");
+    expect(store.dueWakes(new Date().toISOString()).filter((w) => w.botId === ada.id)).toEqual([]);
+  });
+
+  it("a fork takes no question from its parent, only a cancel", () => {
+    const ada = bot("Ada");
+    say(ada.roomId, "go");
+    const parent = startMain(ada.id);
+    const a = String(fork(parent, "a").task_id);
+    const ask = { task_id: a, kind: "ask", message: "Which one?" };
+    expect(call(parent, "follow_up", ask)).toMatchObject({ status: "refused" });
+    expect(store.tasks.getTask(a)?.status).toBe("open");
+    expect(call(parent, "follow_up", { ...ask, kind: "cancel" })).toMatchObject({
+      status: "sent",
+      task_status: "cancelled",
+    });
+  });
+
+  it("a fork waiting on a timer leaves the main lane free, and reopens while it's busy", () => {
+    const ada = bot("Ada");
+    const ben = bot("Ben");
+    store.setAccountConcurrency("fake", 3);
+    store.rooms.createGroupRoom({ name: "Team", memberIds: [ada.id, ben.id] });
+    say(ada.roomId, "go");
+    const parent = startMain(ada.id);
+    const a = String(fork(parent, "a").task_id);
+    finish(parent.id);
+    const child = mustStart(a);
+    expect(
+      call(child, "schedule_wakeup", { in_minutes: 5, note: "check", task_id: a }),
+    ).toMatchObject({ status: "scheduled" });
+    finish(child.id, "Waiting.");
+    expect(store.tasks.getTask(a)?.status).toBe("waiting");
+
+    say(ben.roomId, "go");
+    const benRun = startMain(ben.id);
+    const { task_id: asked } = call(benRun, "delegate", { to: "Ada", goal: "Help." });
+    expect(store.tasks.getTask(String(asked))?.status).toBe("open");
+    finish(benRun.id);
+    startMain(ada.id);
+
+    // A box bot's due wakeup starts on its own; a host bot's waits for the owner.
+    exec("UPDATE bots SET boundary = 'box' WHERE id = ?", ada.id);
+    exec(
+      "UPDATE routines SET next_fire_at = ? WHERE kind = 'once'",
+      new Date(Date.now() - 60_000).toISOString(),
+    );
+    store.fireDueRoutines(new Date().toISOString(), () => true);
+    expect(store.tasks.getTask(a)?.status).toBe("open");
+  });
+
+  it("a routine-started run's fork still needs the owner for a goal", () => {
+    const ada = bot("Ada");
+    say(ada.roomId, "9am");
+    exec("UPDATE wakes SET source = 'routine' WHERE status = 'pending'");
+    const parent = startMain(ada.id);
+    const a = String(fork(parent, "a").task_id);
+    finish(parent.id);
+    const child = mustStart(a);
+    const args = { title: "Inbox zero", cron: "0 9 * * *", timezone: "UTC" };
+    expect(call(child, "create_goal", args)).toMatchObject({ status: "awaiting_approval" });
+  });
+
+  it("a tainted fork's result taints its parent's next turn", () => {
+    const ada = bot("Ada");
+    store.setAccountConcurrency("fake", 2);
+    say(ada.roomId, "go");
+    const parent = startMain(ada.id);
+    const a = String(fork(parent, "a").task_id);
+    finish(parent.id);
+    const child = mustStart(a);
+    exec("UPDATE scopes SET tainted = 1 WHERE room_id = ?", a);
+    say(ada.roomId, "meanwhile");
+    finish(startMain(ada.id).id);
+    finish(child.id, "Result of A.");
+    startMain(ada.id);
+    const dmTaint = query(
+      "SELECT id, CAST(tainted AS TEXT) AS status, NULL AS taskId FROM scopes WHERE room_id = ?",
+      ada.roomId,
+    );
+    expect(dmTaint[0]?.status).toBe("1");
   });
 
   it("a running fork doesn't keep its bot from the daily nudge", () => {

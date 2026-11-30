@@ -148,24 +148,29 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
   const handedBack =
     "status = 'needs_input' AND json_extract(outcome_json, '$.needsApproval') IS NOT NULL";
   const selectHolds = db.prepare(`SELECT ${holds("?1")} AS held`);
-  // A bot waiting on a timer keeps its slot; one waiting only on children doesn't.
+  // A bot waiting on a timer keeps its slot; one waiting only on children doesn't. Forks have
+  // their own rooms and never take the main lane's slot.
   const selectBusy = db.prepare(
     `SELECT 1 FROM tasks WHERE owner_bot_id = ?1 AND status = 'open' AND fork = 0
      UNION ALL SELECT 1 FROM runs WHERE bot_id = ?1 AND status IN ('Queued', 'Running') AND fork = 0
-     UNION ALL SELECT 1 FROM tasks t WHERE owner_bot_id = ?1 AND status = 'waiting'
+     UNION ALL SELECT 1 FROM tasks t WHERE owner_bot_id = ?1 AND status = 'waiting' AND fork = 0
        AND ${holds("t.id")}
-     UNION ALL SELECT 1 FROM tasks WHERE owner_bot_id = ?1 AND ${handedBack}`,
+     UNION ALL SELECT 1 FROM tasks WHERE owner_bot_id = ?1 AND fork = 0 AND ${handedBack}`,
   );
   // A chain is human-origin when its first wake came from the owner.
   const selectNext = db.prepare(
     `SELECT ${taskColumns}, pending_json AS pendingJson FROM tasks t
-     WHERE owner_bot_id = ? AND status = 'queued'
+     WHERE owner_bot_id = ? AND status = 'queued' AND fork = 0
        AND NOT EXISTS (SELECT 1 FROM json_each(t.blocked_by_json) j JOIN tasks b ON b.id = j.value
          WHERE b.status IN ${active})
      ORDER BY (SELECT w.source FROM wakes w WHERE w.chain_id = t.chain_id
          ORDER BY w.rowid LIMIT 1) = 'human' DESC,
        created_at, rowid
      LIMIT 1`,
+  );
+  const selectQueuedForks = db.prepare(
+    `SELECT ${taskColumns}, pending_json AS pendingJson FROM tasks
+     WHERE owner_bot_id = ? AND status = 'queued' AND fork = 1 ORDER BY rowid`,
   );
   const selectQueued = db.prepare(
     `SELECT ${taskColumns} FROM tasks WHERE owner_bot_id = ? AND status = 'queued' ORDER BY rowid`,
@@ -266,8 +271,12 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
   const selectRunAttended = db.prepare(
     "SELECT w.attended FROM runs r JOIN wakes w ON w.id = r.wake_id WHERE r.id = ?",
   );
+  // A fork answers to the run that started it, so a routine's fork is a routine's run.
   const runPointSql = `SELECT r.bot_id AS botId, s.room_id AS roomId, r.chain_id AS chainId, r.hop,
-       r.depth, r.task_id AS taskId, w.source, w.attended, s.tainted, r.fork
+       r.depth, r.task_id AS taskId, w.attended, s.tainted, r.fork,
+       CASE WHEN r.fork = 1 AND (SELECT pw.source FROM tasks t JOIN runs p ON p.id = t.parent_run_id
+           JOIN wakes pw ON pw.id = p.wake_id WHERE t.id = r.task_id) = 'routine'
+         THEN 'routine' ELSE w.source END AS source
      FROM runs r JOIN scopes s ON s.id = r.scope_id JOIN wakes w ON w.id = r.wake_id
      WHERE r.id = ?`;
   const selectGrant = db.prepare(`${runPointSql} AND r.status = 'Running'`);
@@ -404,7 +413,8 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
         reason: "children_completed",
       };
       changed(setStatus.get("queued", JSON.stringify(pending), now, parent.id));
-      const posted = promoteNextTask(parent.ownerBotId)?.id === parent.id;
+      promoteNextTask(parent.ownerBotId);
+      const posted = getTask(parent.id)?.status === "open";
       changed(endTask.get(status, posted ? resultId : null, now, task.id));
       return;
     }
@@ -412,7 +422,8 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
     changed(endTask.get(status, resultId, now, task.id));
     const batched = status === "done" && siblings > 0;
     const held = parent ? parent.status === "waiting" || parent.status === "queued" : batched;
-    if (fork ? parent?.status === "queued" : held) {
+    // A cancelled fork's parent stopped it, itself or with the bot, and wants no turn for it.
+    if (fork ? parent?.status === "queued" || status === "cancelled" : held) {
       return;
     }
     const scope = ScopeRow.safeParse(selectRoomScope.get(roomId, requesterBotId)).data;
@@ -432,22 +443,27 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
   // has no scope to receive it any more fails, and the next is tried.
   // A task opened while the owner's DM has unacked input would share that turn and carry the
   // owner's private message out as its result.
+  // A queued fork opens at once in its own room, whatever the main lane is doing.
   function promoteNextTask(botId: string): Task | undefined {
+    for (const row of selectQueuedForks.all(botId)) {
+      openNext(NextRow.parse(row));
+    }
     const dm = ScopeRow.safeParse(selectDmScope.get(botId)).data;
     if (selectBusy.get(botId) || (dm && deliver.unanswered(dm.scopeId))) {
       return undefined;
     }
     const row = selectNext.get(botId);
-    if (!row) {
-      return undefined;
-    }
-    const { pendingJson, ...queued } = NextRow.parse(row);
+    return row ? (openNext(NextRow.parse(row)) ?? promoteNextTask(botId)) : undefined;
+  }
+
+  // Undefined when the owner had no scope left for it, so it failed.
+  function openNext({ pendingJson, ...queued }: z.infer<typeof NextRow>): Task | undefined {
     const attended = parentAttended(queued);
     const scope = ownerScope(queued);
     if (!scope) {
       endWithResult(queued, "failed", noResult("failed"), attended);
       releaseDependents(queued.id);
-      return promoteNextTask(botId);
+      return undefined;
     }
     const pending = z.union([Timer, Pending]).parse(JSON.parse(pendingJson));
     if ("source" in pending) {
@@ -624,6 +640,10 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
           return { refused: "not_found" };
         }
         const { kind, botId, message, attended } = input;
+        // A fork's owner is its requester, so an ask would land where neither side reads it.
+        if (task.fork && kind !== "cancel") {
+          return { refused: "not_reachable" };
+        }
         const asOwner = kind === "ask" && botId === task.ownerBotId;
         if (!asOwner && botId !== task.requesterBotId) {
           return { refused: "not_party" };

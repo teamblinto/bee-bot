@@ -47,6 +47,7 @@ const beeRules: Record<string, ToolRule> = {
   ask_user: { labels: noLegs },
   request_takeover: { labels: noLegs },
   delegate: { labels: legs("sideEffect") },
+  run_fork: { labels: legs("sideEffect") },
   handoff: { labels: legs("sideEffect") },
   follow_up: { labels: legs("sideEffect") },
   task_status: { labels: noLegs },
