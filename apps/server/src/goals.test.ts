@@ -103,7 +103,26 @@ describe("goals", () => {
       chainId: task.id,
     });
     expect(routine).toMatchObject({ taskId: task.id, enabled: true, name: "Staging health" });
-    expect(store.createGoal({ ...goalFields, botId: ada.id }).task.id).toBe(task.id);
+  });
+
+  it("owner goals with the same title stay separate across bots and after cancelling", () => {
+    const ada = bot("Ada");
+    const ben = bot("Ben");
+    const first = store.createGoal({ ...goalFields, botId: ada.id });
+    const other = store.createGoal({ ...goalFields, botId: ben.id });
+    expect(other.task.id).not.toBe(first.task.id);
+    expect(other.task.ownerBotId).toBe(ben.id);
+    store.updateGoal({ goalId: first.task.id, status: "cancelled" });
+    const again = store.createGoal({ ...goalFields, botId: ada.id });
+    expect(again.task).toMatchObject({ status: "waiting" });
+    expect(again.task.id).not.toBe(first.task.id);
+  });
+
+  it("deleting a goal's routine cancels the goal", () => {
+    const ada = bot("Ada");
+    const { task, routine } = store.createGoal({ ...goalFields, botId: ada.id });
+    expect(store.deleteRoutine(routine.id)).toBe(true);
+    expect(store.tasks.getTask(task.id)).toMatchObject({ status: "cancelled" });
   });
 
   it("a goal firing runs with the frame and keeps the goal waiting", () => {

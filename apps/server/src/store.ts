@@ -3591,6 +3591,14 @@ export function openEventStore(dataDir: string) {
     deleteRoutine: (id: string) =>
       transaction(() => {
         const taskId = wakeupTask(id);
+        const goal = getGoal(RoutineRow.optional().parse(selectRoutine.get(id))?.taskId ?? "");
+        if (goal) {
+          tasks.editGoal(goal.task.id, {
+            title: goal.task.goal,
+            successCriteria: goal.task.doneWhen,
+            status: "cancelled",
+          });
+        }
         deleteFirings.run(id);
         const { changes } = deleteRoutineRow.run(id);
         if (changes > 0) {
@@ -3622,7 +3630,7 @@ export function openEventStore(dataDir: string) {
           title,
           successCriteria,
           parentRunId: createdByRunId,
-          deliveryKey: `goal:${createdByRunId ?? "owner"}:${digest}`,
+          deliveryKey: `goal:${createdByRunId ?? NodeCrypto.randomUUID()}:${digest}`,
         });
         if (!created) {
           return { task, routine: RoutineRow.parse(selectGoalRoutine.get(task.id)) };
