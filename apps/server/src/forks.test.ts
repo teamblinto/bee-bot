@@ -150,6 +150,41 @@ describe("forks", () => {
     expect(fork(child, "e")).toMatchObject({ status: "refused", reason: "turn_scope" });
   });
 
+  it("a fork can't ask the owner, who can't see its room", () => {
+    const ada = bot("Ada");
+    say(ada.roomId, "go");
+    const parent = startMain(ada.id);
+    const a = String(fork(parent, "a").task_id);
+    finish(parent.id);
+    const child = mustStart(a);
+    expect(child.prompt).toContain("Put any question for the owner in your result.");
+    expect(call(child, "ask_user", { question: "Which one?" })).toMatchObject({
+      status: "refused",
+      reason: "turn_scope",
+    });
+    expect(store.state().messages.filter((m) => m.roomId === a)).toHaveLength(1);
+  });
+
+  it("a fork's run never shows as its bot's run", () => {
+    const ada = bot("Ada");
+    store.setAccountConcurrency("fake", 2);
+    say(ada.roomId, "go");
+    const parent = startMain(ada.id);
+    const a = String(fork(parent, "a").task_id);
+    const seen: string[] = [];
+    store.onEvent((event) => {
+      if (event.type === "run.changed") {
+        seen.push(event.run.id);
+      }
+    });
+    const child = mustStart(a);
+    finish(child.id, "Result of A.");
+    expect(seen).not.toContain(child.id);
+    expect(store.state().runs).toEqual([expect.objectContaining({ id: parent.id })]);
+    expect(child.fork).toBe(true);
+    expect(parent.fork).toBe(false);
+  });
+
   it("a fork's result reaches its parent while siblings are still open", () => {
     const ada = bot("Ada");
     const ben = bot("Ben");

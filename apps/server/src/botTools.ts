@@ -490,6 +490,10 @@ export function callBotTool(
       if (!data) {
         return malformed(name);
       }
+      // The owner can't see a fork's room, so a question there would never be answered.
+      if (grant.fork) {
+        return refused("turn_scope");
+      }
       const messageId = store.tasks.postFrom(from, grant.roomId, "question", data.question);
       if (!messageId) {
         return refused("not_in_room");

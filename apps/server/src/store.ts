@@ -1213,6 +1213,7 @@ export type ClaimedRun = {
   inbox: InboxFile[];
   sessionId: string;
   resume: boolean;
+  fork: boolean;
   launch: BotLaunch;
 };
 
@@ -1781,7 +1782,7 @@ export function openEventStore(dataDir: string) {
   const selectRun = db.prepare(`SELECT ${runColumns} FROM runs WHERE id = ?`);
   const selectLatestRuns = db.prepare(
     `SELECT ${runColumns} FROM runs
-     WHERE rowid IN (SELECT MAX(rowid) FROM runs GROUP BY bot_id) ORDER BY rowid`,
+     WHERE rowid IN (SELECT MAX(rowid) FROM runs WHERE fork = 0 GROUP BY bot_id) ORDER BY rowid`,
   );
   // The last turn that proved a lane's credential: one that finished, or one refused on auth. By
   // when it ended, since a parked run's row is reused when it goes again. On the API-key lane only
@@ -2400,7 +2401,10 @@ export function openEventStore(dataDir: string) {
 
   function recordRun(run: RunRow) {
     appendAudit({ runId: run.id, botId: run.botId, status: run.status, reason: run.reason });
-    emit({ type: "run.changed", run: Run.parse(run) });
+    // The UI keeps one run per bot, and a fork's would pass for the bot's own.
+    if (!inFork(run.scopeId)) {
+      emit({ type: "run.changed", run: Run.parse(run) });
+    }
   }
 
   // The tool name and the decision only: tool input can hold secrets.
@@ -4062,6 +4066,7 @@ export function openEventStore(dataDir: string) {
           attended,
           sessionId,
           resume: scope.sessionStarted,
+          fork: inFork(scope.id),
           prompt,
           inbox: files,
           launch: {

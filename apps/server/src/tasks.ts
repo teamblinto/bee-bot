@@ -727,7 +727,7 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
           ),
         );
         const { name } = BotRef.pick({ name: true }).parse(selectBotName.get(botId));
-        const body = `[Fork of yourself] You are a parallel copy of ${name}, started by your own run for one piece of work. Goal: ${goal}. Done when: ${doneWhen}. Other copies may be working in the same folder: write new files only under forks/${id}/. Your final reply is your result and goes back to your main thread. You can't start forks.`;
+        const body = `[Fork of yourself] You are a parallel copy of ${name}, started by your own run for one piece of work. Goal: ${goal}. Done when: ${doneWhen}. Other copies may be working in the same folder: write new files only under forks/${id}/. Your final reply is your result and goes back to your main thread. Put any question for the owner in your result. You can't start forks.`;
         deliver.post({ id: `fork:${id}`, roomId: id, botId, body, ...chain });
         deliver.wake(scopeId, `task:fork:${id}`, input.attended, chain);
         return task;

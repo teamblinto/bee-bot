@@ -291,7 +291,13 @@ export function createSupervisor({
     const token = approvals.openRun(run.id, launch.botId, { attended, plan });
     const gate = approvals.authenticate(token);
     const tools = new Map<string, ChatMessage["tools"][number]>();
-    const deltas = batchDeltas((text) => onDelta(run.id, text));
+    // A fork's room is hidden, so its stream has nowhere to show.
+    const shown = !run.fork;
+    const deltas = batchDeltas((text) => {
+      if (shown) {
+        onDelta(run.id, text);
+      }
+    });
     const watchdog = createWatchdog(clock, silenceMs);
     const effects = new Map<string, string>();
     // Awake time only: a timer that fires on wake re-arms for whatever the sleep didn't use.
@@ -400,7 +406,9 @@ export function createSupervisor({
               }
             }
           }
-          onToolStart(run.id, tool);
+          if (shown) {
+            onToolStart(run.id, tool);
+          }
         },
         onToolEnd: (id, failed, cutOff = false) => {
           deltas.flush();
@@ -410,12 +418,16 @@ export function createSupervisor({
           if (known) {
             known.failed = failed;
           }
-          onToolEnd(run.id, id, failed);
+          if (shown) {
+            onToolEnd(run.id, id, failed);
+          }
         },
         onThinking: (state) => {
           deltas.flush();
           watchdog.touch();
-          onThinking(run.id, state);
+          if (shown) {
+            onThinking(run.id, state);
+          }
         },
         onRateLimit: (updates) => {
           try {
