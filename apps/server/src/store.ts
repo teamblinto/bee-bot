@@ -1746,7 +1746,20 @@ export function openEventStore(dataDir: string) {
   const heldByKey = "idempotency_key = ? AND status = 'pending' AND not_before IS NOT NULL";
   const selectHeldWake = db.prepare(`SELECT 1 FROM wakes WHERE ${heldByKey}`);
   const releaseHeld = db.prepare(`UPDATE wakes SET not_before = NULL WHERE ${heldByKey}`);
-  const dropHeld = db.prepare(`UPDATE wakes SET status = 'done' WHERE ${heldByKey}`);
+  // A wait's notice or timer joins a held wake without releasing it, so a wake with one unacked
+  // is never dropped.
+  const dropHeld = db.prepare(
+    `UPDATE wakes SET status = 'done' WHERE ${heldByKey} AND NOT EXISTS (
+       SELECT 1 FROM messages m JOIN scopes s ON s.room_id = m.room_id
+       WHERE s.id = wakes.scope_id AND m.id LIKE 'wait:%' AND m.event_seq > s.acked_event_seq)`,
+  );
+  const dropOrReleaseHeld = (key: string) => {
+    if (dropHeld.run(key).changes > 0) {
+      return true;
+    }
+    releaseHeld.run(key);
+    return false;
+  };
   const selectWakeByKey = db.prepare(
     `SELECT attended, source, chain_id AS chainId, hop, depth FROM wakes
      WHERE idempotency_key = ?`,
@@ -3357,7 +3370,7 @@ export function openEventStore(dataDir: string) {
     },
     isWakeHeld: (key: string) => selectHeldWake.get(key) !== undefined,
     releaseHeldWake: (key: string) => releaseHeld.run(key).changes > 0,
-    dropHeldWake: (key: string) => dropHeld.run(key).changes > 0,
+    dropHeldWake: (key: string) => transaction(() => dropOrReleaseHeld(key)),
     // An explicit mention may have released the held wake already: the pick is woken anyway.
     redirectHeldWake: (key: string, roomId: string, botId: string) =>
       transaction(() => {
@@ -3366,7 +3379,7 @@ export function openEventStore(dataDir: string) {
           return false;
         }
         const { attended, source, chainId, hop, depth } = HeldWake.parse(row);
-        dropHeld.run(key);
+        dropOrReleaseHeld(key);
         wakeMembers(roomId, [botId], `auto:${key}`, attended, source, { chainId, hop, depth });
         return true;
       }),

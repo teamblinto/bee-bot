@@ -392,6 +392,40 @@ describe("ack filter", () => {
     expect(start(store, ava.id).prompt).toContain("check X");
   });
 
+  it("a wait that fires during the hold still gets its turn", async () => {
+    const { store } = open(replying('{"ack":true,"confidence":0.95}', 50));
+    const ava = store.createBot({ name: "Ava", personality: "", engineAccountId: "fake" });
+    const bo = store.createBot({ name: "Bo", personality: "", engineAccountId: "fake" });
+    store.rooms.createGroupRoom({ name: "Team", memberIds: [ava.id, bo.id] });
+    // Unattended, like the wait's notice, so the notice finds the held wake.
+    store.sendMessage({
+      id: NodeCrypto.randomUUID(),
+      roomId: ava.roomId,
+      body: "go",
+      attended: false,
+    });
+    const run = start(store, ava.id);
+    const taskId = String(call(store, run, "delegate", { to: "Bo", goal: "Ship it." }).task_id);
+    const created = store.waits.createWait(
+      {
+        botId: ava.id,
+        taskId: null,
+        condition: { kind: "bot_idle", bot_id: bo.id },
+        note: "Check the deploy",
+        timeoutMinutes: 60,
+        createdByRunId: run.id,
+      },
+      10,
+    );
+    const waitId = "id" in created ? created.id : "";
+    finish(store, run.id, "Asked Bo.");
+    finish(store, start(store, bo.id).id, "Done.");
+    expect(store.isWakeHeld(`result:${taskId}`)).toBe(true);
+    store.waits.settleWait(waitId, "met", "Ava");
+    await vi.waitFor(() => expect(store.isWakeHeld(`result:${taskId}`)).toBe(false));
+    expect(start(store, ava.id).prompt).toContain("Check the deploy");
+  });
+
   it("a held wake fires after a restart without a verdict", () => {
     const first = open(() => new Promise(() => {}));
     const { ava, taskId } = exchange(first.store, "Done.");
