@@ -1760,9 +1760,11 @@ export function openEventStore(dataDir: string) {
     releaseHeld.run(key);
     return false;
   };
-  const selectWakeByKey = db.prepare(
+  // A wake done without a run was cancelled, by a stop or an archive, not answered.
+  const selectLiveWakeByKey = db.prepare(
     `SELECT attended, source, chain_id AS chainId, hop, depth FROM wakes
-     WHERE idempotency_key = ?`,
+     WHERE idempotency_key = ?
+       AND (status = 'pending' OR EXISTS (SELECT 1 FROM runs WHERE wake_id = wakes.id))`,
   );
   const cancelPendingWakes = db.prepare(
     "UPDATE wakes SET status = 'done' WHERE bot_id = ? AND status = 'pending'",
@@ -3371,10 +3373,11 @@ export function openEventStore(dataDir: string) {
     isWakeHeld: (key: string) => selectHeldWake.get(key) !== undefined,
     releaseHeldWake: (key: string) => releaseHeld.run(key).changes > 0,
     dropHeldWake: (key: string) => transaction(() => dropOrReleaseHeld(key)),
-    // An explicit mention may have released the held wake already: the pick is woken anyway.
+    // An explicit mention may have released the held wake already: the pick is woken anyway. A
+    // stop that cancelled it wakes no one.
     redirectHeldWake: (key: string, roomId: string, botId: string) =>
       transaction(() => {
-        const row = selectWakeByKey.get(key);
+        const row = selectLiveWakeByKey.get(key);
         if (!row) {
           return false;
         }

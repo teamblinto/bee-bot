@@ -173,6 +173,17 @@ describe("auto responder mode", () => {
     await vi.waitFor(() => expect(turnsFor(bo)).toHaveLength(2), { timeout: 3000 });
   });
 
+  it("stopping the fallback during the hold hands the message to no one", async () => {
+    const { command, ava, bo, send, turnsFor } = await boot(
+      replying('{"bot":"Bo","confidence":0.9}', 300),
+    );
+    await send("anyone?");
+    expect((await command({ type: "stop-bot", botId: ava.id })).status).toBe(200);
+    await settle(800);
+    expect(turnsFor(bo)).toHaveLength(0);
+    expect(turnsFor(ava)).toHaveLength(0);
+  });
+
   it("refuses auto in a room with neither a lead nor a default", async () => {
     const { command, ava, bo } = await boot(undefined);
     const bare = (await (
