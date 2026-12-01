@@ -6,6 +6,7 @@ import { checkRoutineCreate } from "./limits.ts";
 import { badTime, maxDaysAhead } from "./meetings.ts";
 import { scheduleProblem } from "./routines.ts";
 import type { EventStore } from "./store.ts";
+import { routineCreated, trackUsage } from "./usageEvents.ts";
 
 const text = { type: "string" };
 const botRef = { type: "string", description: "Bot name or id" };
@@ -309,6 +310,7 @@ function repeat(
     approvedAt: approved ? now : null,
     meeting,
   });
+  trackUsage(routineCreated(routine));
   return approved
     ? answer({ status: "repeating", routine_id: routine.id, next_invite_at: routine.nextFireAt })
     : answer({

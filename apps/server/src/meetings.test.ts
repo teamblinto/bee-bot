@@ -1358,6 +1358,13 @@ describe("recurring meetings", () => {
     expect(skipped()).toEqual([{ reason: "disabled" }, { reason: "disabled" }]);
   });
 
+  it("accepts the same rounds per item as a one-off meeting", () => {
+    const { run } = repeating();
+    const res = call(run, "schedule_meeting", { ...weekly, max_rounds_per_item: 4 });
+    expect(res.status).toBe("repeating");
+    expect(store.getRoutine(res.routine_id ?? "")?.meeting?.maxRoundsPerItem).toBe(4);
+  });
+
   it("stops once its routine is deleted", () => {
     const { routine } = repeating();
     store.deleteRoutine(routine.id);
