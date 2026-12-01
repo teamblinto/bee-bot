@@ -185,10 +185,24 @@ async function buildImage(
       `Bee Bot's installation is missing files the computer needs (${missing.join(", ")}). Reinstall Bee Bot.`,
     );
   }
+  const claude = /^[0-9a-f]{64} {2}claude-(\S+)-linux-x64/m.exec(
+    NodeFs.readFileSync(NodePath.join(imageDir, "claude-code.sha256"), "utf8"),
+  )?.[1];
+  if (!claude) {
+    throw new Error("Bee Bot's installation names no Claude Code version. Reinstall Bee Bot.");
+  }
   const follow = buildProgress();
   const result = await podman(
     bin,
-    [...connection, "build", "-t", boxImage(imageDir), imageDir],
+    [
+      ...connection,
+      "build",
+      "--build-arg",
+      `CLAUDE_CODE_VERSION=${claude}`,
+      "-t",
+      boxImage(imageDir),
+      imageDir,
+    ],
     (line) => {
       const next = follow(line);
       if (next) {

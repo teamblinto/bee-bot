@@ -4,7 +4,13 @@ import * as NodePath from "node:path";
 
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-import { type BoxHost, createBoxService, type MachineProbe, podmanMachine } from "./boxSetup.ts";
+import {
+  type BoxHost,
+  createBoxService,
+  type MachineProbe,
+  nativePodman,
+  podmanMachine,
+} from "./boxSetup.ts";
 import { MachineRestartNeeded } from "./boxdRuntime.ts";
 import { createFakeBoxRuntime } from "./boxRuntime.ts";
 
@@ -270,6 +276,41 @@ it("names what an installation is missing instead of running a build that can't 
       "Bee Bot's installation is missing files the computer needs (xfce/). Reinstall Bee Bot.",
     );
   } finally {
+    NodeFs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("builds the image with the Claude Code that claude-code.sha256 pins", async () => {
+  const dir = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "beebot-image-"));
+  const argsPath = NodePath.join(dir, "args.json");
+  const preload = NodePath.join(dir, "fake-podman.cjs");
+  NodeFs.writeFileSync(
+    NodePath.join(dir, "Containerfile"),
+    "FROM x\nCOPY claude-code.sha256 /p/\n",
+  );
+  NodeFs.writeFileSync(
+    NodePath.join(dir, "claude-code.sha256"),
+    `${"a".repeat(64)}  claude-2.1.319-linux-x64\n`,
+  );
+  NodeFs.writeFileSync(NodePath.join(dir, "runSpec.json"), JSON.stringify({ image: "box:1" }));
+  NodeFs.writeFileSync(
+    preload,
+    `require("fs").writeFileSync(${JSON.stringify(argsPath)}, JSON.stringify(process.argv.slice(2))); process.exit(0);`,
+  );
+  // Node stands in for Podman: the preload records the build's arguments and exits before Node
+  // reads "build" as a script.
+  vi.stubEnv("NODE_OPTIONS", `--require "${preload.replaceAll("\\", "/")}"`);
+  try {
+    await nativePodman(process.execPath, dir).buildImage("m", () => {});
+    expect(JSON.parse(NodeFs.readFileSync(argsPath, "utf8"))).toEqual([
+      "--build-arg",
+      "CLAUDE_CODE_VERSION=2.1.319",
+      "-t",
+      "box:1",
+      dir,
+    ]);
+  } finally {
+    vi.unstubAllEnvs();
     NodeFs.rmSync(dir, { recursive: true, force: true });
   }
 });

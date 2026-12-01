@@ -23,8 +23,8 @@ COPY xfce/ /etc/xdg/xfce4/
 COPY chromium.flags /etc/chromium.d/bee
 COPY chromium-policy.json /etc/chromium/policies/managed/bee.json
 
-# Server mode's box-image.sh names the Claude Code that claude-code.sha256 pins; the desktop's
-# build leaves it out. The binary is the one the vendor's installer downloads, checked against the
+# Both builds, server mode's box-image.sh and the desktop's setup, name the Claude Code that
+# claude-code.sha256 pins. The binary is the one the vendor's installer downloads, checked against the
 # hash this repo pins rather than a manifest from the same bucket, and copied out unchanged.
 ARG CLAUDE_CODE_VERSION=
 COPY claude-code.sha256 /tmp/pin/
