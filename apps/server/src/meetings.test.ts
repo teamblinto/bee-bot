@@ -1278,6 +1278,14 @@ describe("meeting prep", () => {
     ]);
   });
 
+  it("records no blank prep note and none from a bot outside the meeting", () => {
+    const { ava, bo, meeting } = prepped();
+    store.fireMeetingPrep(new Date().toISOString(), () => true);
+    finish(start(bo.id).id, "  ");
+    store.meetings.addPrepNote(meeting.id, ava.id, "Not invited", false);
+    expect(store.meetings.get(meeting.id)?.records).toEqual([]);
+  });
+
   it("gives a human message in the DM a normal turn instead of the pending prep", () => {
     const { bo, meeting } = prepped();
     store.fireMeetingPrep(new Date().toISOString(), () => true);

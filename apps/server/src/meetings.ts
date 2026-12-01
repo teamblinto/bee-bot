@@ -1230,6 +1230,7 @@ export function openMeetings(
       const meeting = get(meetingId);
       if (
         !meeting ||
+        !meeting.participants.includes(botId) ||
         !["scheduled", "open", "running"].includes(meeting.status) ||
         meeting.records.length >= maxRecords
       ) {

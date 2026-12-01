@@ -58,7 +58,7 @@ import {
   clampLimits,
   type Verdict,
 } from "./limits.ts";
-import { parseManifest } from "./broker.ts";
+import { parseManifest, turnKind } from "./broker.ts";
 import { openPolicy } from "./policy.ts";
 import { outwardTool, type RecoveryVerdict } from "./recovery.ts";
 import { hardStopMs, type MeetingDelivery, openGraceMs, openMeetings } from "./meetings.ts";
@@ -4327,9 +4327,10 @@ export function openEventStore(dataDir: string) {
           advanceAck.run(run.inputHighSeq, run.scopeId);
           advanceDelivered.run(run.inputHighSeq, run.scopeId);
           const wake = RunWake.safeParse(selectRunWake.get(run.id)).data;
-          const prep = /^message:prep:([^:]+):/.exec(wake?.key ?? "");
-          if (replied && prep?.[1] && !isNoResponse(body)) {
-            meetings.addPrepNote(prep[1], run.botId, body, isTainted(run.id));
+          const meetingId =
+            wake && turnKind(wake.key) === "prep" ? /prep:([^:]+):/.exec(wake.key)?.[1] : undefined;
+          if (replied && meetingId && body.trim() !== "" && !isNoResponse(body)) {
+            meetings.addPrepNote(meetingId, run.botId, body, isTainted(run.id));
           }
         }
         recordRun(run);
