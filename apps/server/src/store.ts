@@ -2775,7 +2775,8 @@ export function openEventStore(dataDir: string) {
       replyToBotId,
       authorBotId: null,
       mode: room.responderMode,
-      leadBotId: room.leadBotId,
+      // An archived lead would only post its notice, so the default answers instead.
+      leadBotId: room.leadBotId && !isArchived(room.leadBotId) ? room.leadBotId : null,
     });
     if (routed.kind !== "wake") {
       return routed.kind === "ambiguous" ? "ambiguous_mention" : "no_bot_addressed";

@@ -184,6 +184,16 @@ describe("auto responder mode", () => {
     expect(turnsFor(ava)).toHaveLength(0);
   });
 
+  it("skips an archived lead for the default", async () => {
+    const { command, ava, bo, room, send, turnsFor } = await boot(
+      replying('{"bot":null,"confidence":0.9}'),
+    );
+    await command({ type: "update-room", roomId: room.id, leadBotId: bo.id });
+    await command({ type: "archive-bot", botId: bo.id });
+    await send("anyone?");
+    await vi.waitFor(() => expect(turnsFor(ava)).toHaveLength(1), { timeout: 3000 });
+  });
+
   it("refuses auto in a room with neither a lead nor a default", async () => {
     const { command, ava, bo } = await boot(undefined);
     const bare = (await (

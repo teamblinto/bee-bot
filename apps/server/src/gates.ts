@@ -108,15 +108,16 @@ export function createGates({
     if (message.author !== "human" || room?.kind !== "group" || room.responderMode !== "auto") {
       return;
     }
-    const fallback = room.leadBotId ?? room.defaultBotId;
-    const key = `message:${message.id}:${fallback}`;
-    if (!store.isWakeHeld(key)) {
-      return;
-    }
     const members = room.members.flatMap((id) => {
       const bot = store.getBot(id);
       return bot && !bot.archivedAt ? [bot] : [];
     });
+    const lead = members.find(({ id }) => id === room.leadBotId);
+    const fallback = lead?.id ?? room.defaultBotId;
+    const key = `message:${message.id}:${fallback}`;
+    if (!store.isWakeHeld(key)) {
+      return;
+    }
     const text = await ask(
       routerSystem,
       routerPrompt(message.body, members),
