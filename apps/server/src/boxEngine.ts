@@ -83,6 +83,7 @@ export function spawnInBox(runtime: BoxRuntime, botId: string, exec: BoxExec): E
   let killed = false;
   let ended = false;
   let lost = false;
+  let code: number | null | undefined;
 
   function end(dropped: boolean) {
     if (ended) {
@@ -97,13 +98,22 @@ export function spawnInBox(runtime: BoxRuntime, botId: string, exec: BoxExec): E
   // Only once the driver has read every byte, or let go of the stream.
   finished(stdout, () => {
     events.emit("exit");
-    events.emit("close");
+    // The shell's 127 is the only word a box gives of a binary that isn't there.
+    void gone.then(() => {
+      if (code === 127) {
+        events.emit("spawnError");
+      }
+      events.emit("close");
+    });
   });
 
   runtime.execAttach(botId, exec).then(
     (attach) => {
       void attach.exited.then(
-        () => markGone(),
+        (exit) => {
+          code = exit;
+          markGone();
+        },
         () => markGone(),
       );
       if (killed) {

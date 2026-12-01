@@ -288,6 +288,29 @@ describe("Claude in a box", () => {
     await vi.waitFor(() => expect(gone(pid)).toBe(true));
   });
 
+  it("calls a CLI the box can't find missing, not failed", async () => {
+    const { runtime } = await boxRuntime([botId]);
+    const runTurn = createClaudeRunTurn({
+      command: ["claude"],
+      dataDir,
+      box: {
+        runtime: {
+          ...runtime,
+          execAttach: async () => {
+            const stream = new PassThrough();
+            stream.end();
+            return { stream, exited: Promise.resolve(127) };
+          },
+        },
+        layout: testLayout(botId),
+      },
+    });
+    expect(await turn(runTurn, launchFor(botId, "claude", "subscription"))).toEqual({
+      kind: "auth_failed",
+      pauseReason: "cli_missing",
+    });
+  });
+
   it("keeps the persona off argv", () => {
     const args = boxTurnArgs(
       "/run/bee/bot/persona.md",
