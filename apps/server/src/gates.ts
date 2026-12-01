@@ -129,7 +129,7 @@ export function createGates({
     }
     const pick = text === undefined ? undefined : parseRouterReply(text, members);
     if (pick?.botId && pick.botId !== fallback && pick.confidence >= routerMinConfidence) {
-      store.redirectHeldWake(key, room.id, pick.botId);
+      store.redirectHeldWake(key, message, pick.botId);
     } else {
       store.releaseHeldWake(key);
     }
@@ -149,8 +149,8 @@ export function createGates({
       return;
     }
     const reply = text === undefined ? undefined : parseAckReply(text);
-    if (reply?.ack === true && reply.confidence >= ackMinConfidence) {
-      store.dropHeldWake(key);
+    if (result && reply?.ack === true && reply.confidence >= ackMinConfidence) {
+      store.dropHeldWake(key, result.id);
     } else {
       store.releaseHeldWake(key);
     }

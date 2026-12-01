@@ -493,6 +493,57 @@ describe("ack filter", () => {
     expect(resumed.prompt).toContain("Check the deploy");
   });
 
+  it("a routine-resumed task that joins the hold still runs", async () => {
+    const { store, dir } = open(replying('{"ack":true,"confidence":0.95}', 50));
+    const [ava, bo, cy] = ["Ava", "Bo", "Cy"].map((name) =>
+      store.createBot({ name, personality: "", engineAccountId: "fake" }),
+    );
+    if (!ava || !bo || !cy) {
+      throw new Error("no bots");
+    }
+    store.rooms.createGroupRoom({ name: "Team", memberIds: [ava.id, bo.id, cy.id] });
+    const go = (roomId: string) =>
+      store.sendMessage({ id: NodeCrypto.randomUUID(), roomId, body: "go", attended: false });
+    go(ava.roomId);
+    const asked = start(store, ava.id);
+    const result = String(call(store, asked, "delegate", { to: "Bo", goal: "Ship it." }).task_id);
+    finish(store, asked.id, "Asked Bo.");
+    go(cy.roomId);
+    const handed = start(store, cy.id);
+    const taskId = String(
+      call(store, handed, "delegate", { to: "Ava", goal: "Watch it." }).task_id,
+    );
+    finish(store, handed.id, "Asked Ava.");
+    const onTask = start(store, ava.id);
+    expect(
+      call(store, onTask, "schedule_wakeup", {
+        in_minutes: 5,
+        note: "Check the deploy",
+        task_id: taskId,
+      }),
+    ).toMatchObject({ status: "scheduled" });
+    finish(store, onTask.id, "Waiting.");
+    expect(store.tasks.getTask(taskId)?.status).toBe("waiting");
+    finish(store, start(store, bo.id).id, "Done.");
+    expect(store.isWakeHeld(`result:${result}`)).toBe(true);
+    const db = new DatabaseSync(NodePath.join(dir, "beebot.db"));
+    try {
+      // A box bot's due wakeup starts on its own.
+      db.prepare("UPDATE bots SET boundary = 'box' WHERE id = ?").run(ava.id);
+      db.prepare("UPDATE routines SET next_fire_at = ? WHERE kind = 'once'").run(
+        new Date(Date.now() - 60_000).toISOString(),
+      );
+    } finally {
+      db.close();
+    }
+    store.fireDueRoutines(new Date().toISOString(), () => true);
+    expect(store.tasks.getTask(taskId)?.status).toBe("open");
+    await vi.waitFor(() => expect(store.isWakeHeld(`result:${result}`)).toBe(false));
+    const resumed = start(store, ava.id);
+    expect(store.tasks.runGrant(resumed.id)?.taskId).toBe(taskId);
+    expect(resumed.prompt).toContain("Check the deploy");
+  });
+
   it("a held wake fires after a restart without a verdict", () => {
     const first = open(() => new Promise(() => {}));
     const { ava, taskId } = exchange(first.store, "Done.");

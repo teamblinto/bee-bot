@@ -1746,15 +1746,16 @@ export function openEventStore(dataDir: string) {
   const heldByKey = "idempotency_key = ? AND status = 'pending' AND not_before IS NOT NULL";
   const selectHeldWake = db.prepare(`SELECT 1 FROM wakes WHERE ${heldByKey}`);
   const releaseHeld = db.prepare(`UPDATE wakes SET not_before = NULL WHERE ${heldByKey}`);
-  // A wait's notice or timer joins a held wake without releasing it, so a wake with one unacked
-  // is never dropped.
+  // Input that joins a held wake without releasing it, like a wait's notice, is a human line
+  // after the wake's own message, so a wake that took one on is never dropped.
   const dropHeld = db.prepare(
     `UPDATE wakes SET status = 'done' WHERE ${heldByKey} AND NOT EXISTS (
        SELECT 1 FROM messages m JOIN scopes s ON s.room_id = m.room_id
-       WHERE s.id = wakes.scope_id AND m.id LIKE 'wait:%' AND m.event_seq > s.acked_event_seq)`,
+       WHERE s.id = wakes.scope_id AND m.author = 'human' AND m.event_seq > s.acked_event_seq
+         AND m.event_seq > (SELECT event_seq FROM messages WHERE id = ?2))`,
   );
-  const dropOrReleaseHeld = (key: string) => {
-    if (dropHeld.run(key).changes > 0) {
+  const dropOrReleaseHeld = (key: string, messageId: string) => {
+    if (dropHeld.run(key, messageId).changes > 0) {
       return true;
     }
     releaseHeld.run(key);
@@ -3384,18 +3385,23 @@ export function openEventStore(dataDir: string) {
     isWakeHeld: (key: string) => selectHeldWake.get(key) !== undefined,
     skipsLead,
     releaseHeldWake: (key: string) => releaseHeld.run(key).changes > 0,
-    dropHeldWake: (key: string) => transaction(() => dropOrReleaseHeld(key)),
+    dropHeldWake: (key: string, messageId: string) =>
+      transaction(() => dropOrReleaseHeld(key, messageId)),
     // An explicit mention may have released the held wake already: the pick is woken anyway. A
     // stop that cancelled it wakes no one.
-    redirectHeldWake: (key: string, roomId: string, botId: string) =>
+    redirectHeldWake: (key: string, message: { id: string; roomId: string }, botId: string) =>
       transaction(() => {
         const row = selectLiveWakeByKey.get(key);
         if (!row) {
           return false;
         }
         const { attended, source, chainId, hop, depth } = HeldWake.parse(row);
-        dropOrReleaseHeld(key);
-        wakeMembers(roomId, [botId], `auto:${key}`, attended, source, { chainId, hop, depth });
+        dropOrReleaseHeld(key, message.id);
+        wakeMembers(message.roomId, [botId], `auto:${key}`, attended, source, {
+          chainId,
+          hop,
+          depth,
+        });
         return true;
       }),
     // A line from Bee in the room of the run, under the bot's name.
