@@ -253,6 +253,11 @@ export function RoomSettingsDialog({
     { value: "default", label: "The default bot", off: room.defaultBotId === null },
     { value: "everyone_optional", label: "Everyone, one at a time, may stay quiet", off: crowded },
     { value: "lead", label: "A lead, who passes work on", off: false },
+    {
+      value: "auto",
+      label: "Auto: a small model picks who answers; otherwise the lead or default bot does",
+      off: room.leadBotId === null && room.defaultBotId === null,
+    },
   ] as const;
 
   async function submit() {

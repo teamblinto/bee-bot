@@ -45,6 +45,7 @@ import { openTakeovers } from "./takeovers.ts";
 import { openTeamRequests } from "./teamRequests.ts";
 import { openEffects } from "./effects.ts";
 import { openEgress } from "./egress.ts";
+import { routerTimeoutMs } from "./gates.ts";
 import { nudgeFrame, responsibilityFrame } from "./goals.ts";
 import { type BotLaunch, workingFolder } from "./engine.ts";
 import { openIngest } from "./ingest.ts";
@@ -1154,6 +1155,12 @@ const FoundMessage = ChatMessage.pick({ author: true, body: true, createdAt: tru
 const RowId = z.object({ rowid: z.number() });
 const Tainted = z.object({ tainted: z.number().transform(Boolean) });
 const Attended = z.object({ attended: z.number().transform(Boolean) });
+const HeldWake = Attended.extend({
+  source: WakeSource,
+  chainId: z.string().nullable(),
+  hop: z.number(),
+  depth: z.number(),
+});
 const Count = z.object({ count: z.number() });
 const Progress = z.object({
   noProgressRuns: z.number(),
@@ -1707,7 +1714,7 @@ export function openEventStore(dataDir: string) {
   const insertWake = db.prepare(
     `INSERT OR IGNORE INTO wakes
      (id, bot_id, scope_id, idempotency_key, attended, source, chain_id, hop, depth, task_id,
-       status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+       not_before, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
   );
   // A wake that takes on a task runs on the task's chain.
   const joinWakeTask = db.prepare(
@@ -1724,6 +1731,14 @@ export function openEventStore(dataDir: string) {
   const markWakeDone = db.prepare("UPDATE wakes SET status = 'done' WHERE id = ?");
   const setWakeNotBefore = db.prepare("UPDATE wakes SET not_before = ? WHERE id = ?");
   const releaseWake = db.prepare("UPDATE wakes SET not_before = NULL WHERE id = ?");
+  const heldByKey = "idempotency_key = ? AND status = 'pending' AND not_before IS NOT NULL";
+  const selectHeldWake = db.prepare(`SELECT 1 FROM wakes WHERE ${heldByKey}`);
+  const releaseHeld = db.prepare(`UPDATE wakes SET not_before = NULL WHERE ${heldByKey}`);
+  const dropHeld = db.prepare(`UPDATE wakes SET status = 'done' WHERE ${heldByKey}`);
+  const selectWakeByKey = db.prepare(
+    `SELECT attended, source, chain_id AS chainId, hop, depth FROM wakes
+     WHERE idempotency_key = ?`,
+  );
   const cancelPendingWakes = db.prepare(
     "UPDATE wakes SET status = 'done' WHERE bot_id = ? AND status = 'pending'",
   );
@@ -2442,6 +2457,7 @@ export function openEventStore(dataDir: string) {
     source: WakeSource,
     { chainId, hop, depth }: ChainPoint = { chainId: null, hop: 0, depth: 0 },
     taskId: string | null = null,
+    notBefore: string | null = null,
   ) {
     // An archived bot never runs, so nothing may queue work for it.
     if (isArchived(scope.botId)) {
@@ -2458,6 +2474,7 @@ export function openEventStore(dataDir: string) {
       hop,
       depth,
       taskId,
+      notBefore,
       new Date().toISOString(),
     );
     if (changes > 0 && !key.startsWith("message:nudge:")) {
@@ -2577,6 +2594,7 @@ export function openEventStore(dataDir: string) {
     attended: boolean,
     source: WakeSource,
     chain: ChainPoint,
+    notBefore: string | null = null,
   ) {
     for (const botId of botIds) {
       if (isArchived(botId)) {
@@ -2601,7 +2619,7 @@ export function openEventStore(dataDir: string) {
       const scope = row ? Scope.parse(row) : undefined;
       const pending = scope && selectPendingWake.get(scope.id, attended ? 1 : 0);
       if (scope && !pending) {
-        addWake(scope, `${key}:${botId}`, attended, source, chain);
+        addWake(scope, `${key}:${botId}`, attended, source, chain, null, notBefore);
       } else if (pending && source !== "mention") {
         // A human's message joins the held wake, and their input never waits.
         releaseWake.run(IdRow.parse(pending).id);
@@ -2706,7 +2724,10 @@ export function openEventStore(dataDir: string) {
     attachmentStore.claim(message.id, room.id, attachmentIds);
     resumeRoutines();
     rooms.startRound(room.id, fresh.chainId, now);
-    wakeMembers(room.id, addressed, `message:${input.id}`, input.attended, source, fresh);
+    // In an auto room the fallback's wake waits for the router, or fires when the hold runs out.
+    const hold = addressed.auto ? new Date(Date.now() + routerTimeoutMs).toISOString() : null;
+    const key = `message:${input.id}`;
+    wakeMembers(room.id, addressed.botIds, key, input.attended, source, fresh, hold);
     return "sent";
   }
 
@@ -2714,7 +2735,7 @@ export function openEventStore(dataDir: string) {
   function ownerAddresses(room: Room, body: string, replyToBotId: string | null, now: string) {
     const meeting = meetings.live(room.id);
     if (meeting?.status === "running") {
-      return [meeting.facilitatorBotId];
+      return { botIds: [meeting.facilitatorBotId], auto: undefined };
     }
     const routed = route({
       body,
@@ -2738,7 +2759,7 @@ export function openEventStore(dataDir: string) {
           checkMentionWake(roomLimits, { chain: null, mentions: index + 1, now }).verdict ===
           "refuse",
       );
-    return refused ? "mention_limit" : routed.botIds;
+    return refused ? "mention_limit" : routed;
   }
 
   // The owner is back, so routines paused while they were away run again.
@@ -3274,6 +3295,21 @@ export function openEventStore(dataDir: string) {
         if (getBot(botId)?.pauseReason === "browser_session") {
           setPause(botId, null);
         }
+      }),
+    isWakeHeld: (key: string) => selectHeldWake.get(key) !== undefined,
+    releaseHeldWake: (key: string) => releaseHeld.run(key).changes > 0,
+    dropHeldWake: (key: string) => dropHeld.run(key).changes > 0,
+    // An explicit mention may have released the held wake already: the pick is woken anyway.
+    redirectHeldWake: (key: string, roomId: string, botId: string) =>
+      transaction(() => {
+        const row = selectWakeByKey.get(key);
+        if (!row) {
+          return false;
+        }
+        const { attended, source, chainId, hop, depth } = HeldWake.parse(row);
+        dropHeld.run(key);
+        wakeMembers(roomId, [botId], `auto:${key}`, attended, source, { chainId, hop, depth });
+        return true;
       }),
     // A line from Bee in the room of the run, under the bot's name.
     postRunNotice: (runId: string, body: string) =>

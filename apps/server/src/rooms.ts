@@ -237,6 +237,9 @@ export function openRooms(
         if (sent === "default" && defaultBotId === null) {
           return "default_bot_required";
         }
+        if (sent === "auto" && leadBotId === null && defaultBotId === null) {
+          return "auto_needs_fallback";
+        }
         const sentLimits = input.limits;
         const limits = sentLimits
           ? Object.fromEntries(

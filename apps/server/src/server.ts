@@ -95,6 +95,7 @@ import {
   serveDisplay,
 } from "./display.ts";
 import { ownerEgressHosts } from "./egress.ts";
+import { createGates } from "./gates.ts";
 import { answerPreToolUse } from "./hooks.ts";
 import type { BrowserRuntime } from "./browserRuntime.ts";
 import { answerConnectors, answerMcp, toolsFor, sendJson } from "./mcp.ts";
@@ -170,6 +171,7 @@ type Options = Pick<Bootstrap, "port" | "token" | "dataDir" | "allowedOrigins" |
   probeUsage?: ((onModels: (models: EngineModel[]) => void) => Promise<UsageProbe>) | undefined;
   summarize?: Summarize | undefined;
   quick?: Quick | undefined;
+  gateTimeoutsMs?: { router?: number; ack?: number } | undefined;
   // Where Claude Code keeps its transcripts.
   projectsDir?: string | undefined;
   usageRefreshGapMs?: number | undefined;
@@ -292,6 +294,8 @@ export async function startServer({
   runTurn = fakeRunTurn,
   probeUsage,
   summarize,
+  quick,
+  gateTimeoutsMs,
   projectsDir = NodePath.join(NodeOS.homedir(), ".claude", "projects"),
   usageRefreshGapMs,
   turnTimeoutMs,
@@ -691,6 +695,12 @@ export async function startServer({
     onTurnEnded: (accountId) => void limits.refresh(accountId).catch(logUsageFailure),
     accountHeld: (accountId) =>
       limits.isProbing(accountId) || (accountId === "codex" && codexProbing),
+  });
+  const gates = createGates({
+    store,
+    quick,
+    onSettled: () => supervisor.pump(),
+    timeoutsMs: gateTimeoutsMs,
   });
   const limits = createLimitRefresher({
     store,
@@ -2289,6 +2299,7 @@ export async function startServer({
       terminals?.close();
       thumbnails.close();
       approvals.close();
+      gates.close();
       await supervisor.close();
       connectorHub.close();
       for (const client of [
