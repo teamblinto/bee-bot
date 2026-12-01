@@ -58,7 +58,8 @@ export type MeetingDelivery = {
   wake(roomId: string, botId: string, key: string, attended: boolean, chain: ChainPoint): boolean;
   // Inside the caller's transaction.
   createActionTask(input: ActionTaskInput): Task | { refused: string };
-  proposeTeamMemory(botId: string, meetingId: string, text: string): void;
+  // Runs after the caller's transaction commits, in its own, and never throws.
+  proposeTeamMemory(input: { botId: string; text: string; sourceRef: string }): void;
   cancelWakesByKey(prefix: string): void;
 };
 
@@ -68,7 +69,7 @@ export const maxDaysAhead = 7;
 const maxLivePerFacilitator = 3;
 export const openGraceMs = 60 * 60_000;
 export const hardStopMs = 10 * 60_000;
-const teamMemoryChars = 2000;
+const maxDecisionProposals = 10;
 
 // The model's clock can lag a little, so a time up to a minute past still counts as now.
 export const badTime = (at: string, now: string) =>
@@ -256,28 +257,6 @@ export function renderMinutes(meeting: Meeting, names: Map<string, string>) {
       ),
     ].join("\n\n"),
   );
-}
-
-// Undefined when the meeting decided and assigned nothing, so there is nothing to keep.
-function teamMemoryText(meeting: Meeting, names: Map<string, string>) {
-  const decisions = meeting.records.filter(({ kind }) => kind === "decision");
-  const actions = meeting.records.filter(({ kind }) => kind === "action");
-  if (decisions.length === 0 && actions.length === 0) {
-    return undefined;
-  }
-  const owner = ({ ownerIsHuman, ownerBotId }: MeetingRecord) =>
-    ownerIsHuman ? "Owner" : ((ownerBotId && names.get(ownerBotId)) ?? "a bot");
-  return [
-    `Meeting "${meeting.title}" (${dateOf(meeting)}).`,
-    ...(decisions.length > 0
-      ? [`Decisions: ${decisions.map(({ text }) => text).join("; ")}.`]
-      : []),
-    ...(actions.length > 0
-      ? [`Actions: ${actions.map((each) => `${each.text} (${owner(each)})`).join("; ")}.`]
-      : []),
-  ]
-    .join(" ")
-    .slice(0, teamMemoryChars);
 }
 
 const json = <T extends z.ZodType>(schema: T) =>
@@ -695,14 +674,14 @@ export function openMeetings(
     if ("refused" in closed) {
       throw new Error(`meeting ${id} did not close`);
     }
-    // Best effort: a failing memory write must not keep the meeting running.
-    const memory = teamMemoryText(closing, names);
-    try {
-      if (memory) {
-        deliver.proposeTeamMemory(meeting.facilitatorBotId, id, memory);
-      }
-    } catch (error) {
-      console.error(`beebotd: meeting ${id} team memory failed`, error);
+    for (const { id: recordId, text } of closing.records
+      .filter(({ kind }) => kind === "decision")
+      .slice(0, maxDecisionProposals)) {
+      deliver.proposeTeamMemory({
+        botId: meeting.facilitatorBotId,
+        text: `Decision (${meeting.title}, ${dateOf(meeting)}): ${text}`,
+        sourceRef: `meeting:${id}:${recordId}`,
+      });
     }
     return closed;
   };

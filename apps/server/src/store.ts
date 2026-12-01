@@ -1372,6 +1372,7 @@ export function openEventStore(dataDir: string) {
 
   const listeners = new Set<(event: ServerEvent) => void>();
   let uncommitted: ServerEvent[] = [];
+  let afterCommit: Array<() => void> = [];
 
   // Synchronous on purpose: no await can land inside a transaction. Listeners run after COMMIT,
   // so nobody hears of an event that could still roll back.
@@ -1383,15 +1384,21 @@ export function openEventStore(dataDir: string) {
       db.exec("COMMIT");
     } catch (error) {
       uncommitted = [];
+      afterCommit = [];
       db.exec("ROLLBACK");
       throw error;
     }
     const committed = uncommitted;
+    const later = afterCommit;
     uncommitted = [];
+    afterCommit = [];
     for (const event of committed) {
       for (const listener of listeners) {
         listener(event);
       }
+    }
+    for (const work of later) {
+      work();
     }
     return result;
   }
@@ -3144,18 +3151,27 @@ export function openEventStore(dataDir: string) {
         },
         maxActionFanOut,
       ),
-    proposeTeamMemory: (botId, meetingId, text) =>
-      saveMemory(
-        newMemory({
-          botId,
-          type: "project",
-          source: "agent",
-          sourceRef: `meeting:${meetingId}`,
-          status: "pending",
-          scope: "team",
-          text,
-        }),
-      ),
+    // Best effort, after the close commits: a failing memory write must not keep a meeting open.
+    proposeTeamMemory: ({ botId, text, sourceRef }) =>
+      afterCommit.push(() => {
+        try {
+          transaction(() =>
+            saveMemory(
+              newMemory({
+                botId,
+                type: "project",
+                source: "agent",
+                sourceRef,
+                status: "pending",
+                scope: "team",
+                text,
+              }),
+            ),
+          );
+        } catch (error) {
+          console.error(`beebotd: ${sourceRef} team memory failed`, error);
+        }
+      }),
     cancelWakesByKey: (prefix) => cancelWakesByKey.run(prefix),
   });
   // A delegation is done once the child exists, whether or not it has finished.

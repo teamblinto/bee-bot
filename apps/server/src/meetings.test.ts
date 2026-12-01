@@ -1086,7 +1086,7 @@ describe("closing", () => {
     expect(text.indexOf("### Notes")).toBeLessThan(text.indexOf("### Deferred"));
   });
 
-  it("close_meeting posts minutes, proposes one pending team memory, cancels pending meeting wakes", () => {
+  it("close_meeting posts minutes and cancels pending meeting wakes", () => {
     const { room, id, ava1 } = running();
     call(ava1, "start_item", { item_id: "1", prompt: "Go" });
     call(ava1, "record", { kind: "decision", text: "x".repeat(1500) });
@@ -1100,13 +1100,36 @@ describe("closing", () => {
     expect(messagesIn(room.id).at(-1)?.id).toBe(m?.minutesMessageId);
     expect(m?.minutesMessageId).toMatch(/^minutes:/);
     expect(messagesIn(room.id).at(-1)?.body).not.toContain("Closed by Bee");
-    const [proposal, ...more] = teamProposals();
-    expect(more).toEqual([]);
-    expect(proposal?.text).toMatch(/^Meeting "Sprint" \(/);
-    expect(proposal?.text.length).toBe(2000);
     expect(meetingWakes()).toEqual([]);
     expect(names(meetingToolsFor(store, ava1.id))).not.toContain("start_item");
     expect(call(ava1, "close_meeting", {}).reason).toBe("not_running");
+  });
+
+  it("closing a meeting proposes each decision to team memory", () => {
+    const { ava, id, ava1 } = running();
+    call(ava1, "record", { kind: "decision", text: "Ship Friday" });
+    call(ava1, "record", { kind: "note", text: "Design is late" });
+    call(ava1, "record", { kind: "decision", text: "Drop dark mode" });
+    call(ava1, "close_meeting", {});
+    const m = store.meetings.get(id) ?? expect.fail("no meeting");
+    const day = (m.startedAt ?? "").slice(0, 10);
+    const decisions = m.records.filter(({ kind }) => kind === "decision");
+    expect(teamProposals()).toEqual(
+      decisions.map((each) =>
+        expect.objectContaining({
+          botId: ava.id,
+          type: "project",
+          sourceRef: `meeting:${id}:${each.id}`,
+          text: `Decision (Sprint, ${day}): ${each.text}`,
+        }),
+      ),
+    );
+    const [first] = teamProposals();
+    expect(store.decideMemory(first?.id ?? "", "approve")).toBe(true);
+    expect(store.state().memories.find((x) => x.id === first?.id)).toMatchObject({
+      scope: "team",
+      status: "active",
+    });
   });
 
   it("closes with minutes posted even when the team memory proposal fails", () => {
