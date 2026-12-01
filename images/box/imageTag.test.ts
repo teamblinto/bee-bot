@@ -29,6 +29,6 @@ it("names a new image tag whenever what the image is built from changes", () => 
   }
   const { image } = JSON.parse(readFileSync(join(imageDir, "runSpec.json"), "utf8"));
   expect(`${image} ${hash.digest("hex").slice(0, 16)}`).toBe(
-    "localhost/beebot-box:7 5da48ffb6052e2fd",
+    "localhost/beebot-box:8 58fa78ff73ae4244",
   );
 });

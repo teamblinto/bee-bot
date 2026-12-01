@@ -30,7 +30,7 @@ ARG CLAUDE_CODE_VERSION=
 COPY claude-code.sha256 /tmp/pin/
 RUN if [ -n "$CLAUDE_CODE_VERSION" ]; then \
       cd /tmp/pin \
-      && curl -fsSLo "claude-$CLAUDE_CODE_VERSION-linux-x64" \
+      && curl --connect-timeout 30 --max-time 600 --retry 3 -fsSLo "claude-$CLAUDE_CODE_VERSION-linux-x64" \
         "https://downloads.claude.ai/claude-code-releases/$CLAUDE_CODE_VERSION/linux-x64/claude" \
       && sha256sum -c claude-code.sha256 \
       && install -m 0755 "claude-$CLAUDE_CODE_VERSION-linux-x64" /usr/local/bin/claude; \
