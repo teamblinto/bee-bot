@@ -545,6 +545,21 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
       const now = new Date().toISOString();
       setOutcome.run(JSON.stringify({ summary: text.slice(0, 2000) }), now, now, task.id);
     }
+    // The owner's next task resumes this session, so it must see this one is over.
+    const scope = ownerScope(task);
+    if (status !== "done" && !task.fork && scope && scope.roomId !== task.roomId) {
+      const { chainId, hop, depth } = task;
+      const body = `Task ${task.id} ended (${status}); don't continue it.`;
+      deliver.post({
+        id: `notice:${task.id}`,
+        roomId: scope.roomId,
+        botId: task.requesterBotId,
+        body,
+        chainId,
+        hop,
+        depth,
+      });
+    }
     const { attended } = Attended.parse(selectRunAttended.get(run.id));
     endWithResult(task, status, status === "done" ? text : noResult(status), attended);
   }

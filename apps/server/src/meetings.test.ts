@@ -805,6 +805,22 @@ describe("records and decisions", () => {
     expect(store.dueWakes(afterAck).some((w) => w.botId === ava.id)).toBe(true);
   });
 
+  it("tells the owner's next action that a failed one ended, so it doesn't finish it", () => {
+    const { dee, ava1 } = running();
+    const first = call(ava1, "record", { kind: "action", text: "Goal 1", owner: "Dee" });
+    call(ava1, "record", { kind: "action", text: "Goal 2", owner: "Dee" });
+    finish(ava1.id);
+    store.finishRun(start(dee.id).id, "boot", {
+      status: "Failed",
+      reason: null,
+      reply: "",
+      tools: [],
+    });
+    expect(start(dee.id).prompt).toContain(
+      `Task ${first.task_id} ended (failed); don't continue it.`,
+    );
+  });
+
   it("carries a tainted facilitator's taint to the action task", () => {
     const { dee, ava1 } = running();
     store.markUntrusted(ava1.id);
