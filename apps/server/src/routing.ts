@@ -3,7 +3,7 @@ import { mentionKey, type ResponderMode } from "@beebot/contracts";
 export type Member = { id: string; name: string };
 
 export type Route =
-  | { kind: "wake"; botIds: string[]; everyone?: true }
+  | { kind: "wake"; botIds: string[]; everyone?: true; auto?: true }
   | { kind: "ask" }
   | { kind: "ambiguous"; mention: string }
   | { kind: "none" };
@@ -63,8 +63,12 @@ export function route(input: {
   if (mode === "everyone_optional" && members.length > 0) {
     return { kind: "wake", botIds: members.map(({ id }) => id), everyone: true };
   }
-  const fallback = mode === "lead" && isMember(leadBotId) ? leadBotId : defaultBotId;
-  return fallback !== null && isMember(fallback)
-    ? { kind: "wake", botIds: [fallback] }
-    : { kind: "ask" };
+  const fallback =
+    (mode === "lead" || mode === "auto") && isMember(leadBotId) ? leadBotId : defaultBotId;
+  if (fallback === null || !isMember(fallback)) {
+    return { kind: "ask" };
+  }
+  return mode === "auto"
+    ? { kind: "wake", botIds: [fallback], auto: true }
+    : { kind: "wake", botIds: [fallback] };
 }

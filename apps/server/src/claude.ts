@@ -58,7 +58,7 @@ import { type AwakeClock, awakeTimeout, createAwakeClock } from "./watchdog.ts";
 // Empty, not `user`: `user` loads the owner's plugins, hooks and CLAUDE.md into every bot.
 const settingSources = "";
 const toolList = "Read,Write,Edit,Glob,Grep,Bash";
-const beeTools = [
+export const beeTools = [
   "memory_search",
   "memory_get",
   "memory_propose",
@@ -79,6 +79,21 @@ const beeTools = [
   "share_file",
   "follow_up",
   "task_status",
+  "create_bot",
+  "update_bot",
+  "archive_bot",
+  "create_room",
+  "invite_to_room",
+  "schedule_meeting",
+  "start_item",
+  "next_round",
+  "ask_participant",
+  "record",
+  "close_item",
+  "defer_item",
+  "close_meeting",
+  "propose",
+  "position",
   "browser_navigate",
   "browser_snapshot",
   "browser_click",

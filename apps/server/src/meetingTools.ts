@@ -1,9 +1,12 @@
-import { teamManageGrant } from "@beebot/contracts";
+import { MeetingTemplate, teamManageGrant } from "@beebot/contracts";
 import { z } from "zod";
 
 import { answer, named, refused } from "./botTools.ts";
+import { checkRoutineCreate } from "./limits.ts";
 import { badTime, maxDaysAhead } from "./meetings.ts";
+import { scheduleProblem } from "./routines.ts";
 import type { EventStore } from "./store.ts";
+import { routineCreated, trackUsage } from "./usageEvents.ts";
 
 const text = { type: "string" };
 const botRef = { type: "string", description: "Bot name or id" };
@@ -20,7 +23,9 @@ const scheduleTool = {
   name: "schedule_meeting",
   description:
     "Schedules a meeting in a group room you are in, with you as facilitator. Give at or " +
-    "in_minutes. Invites go to the room and each participant's DM.",
+    "in_minutes. Invites go to the room and each participant's DM. For a recurring meeting give " +
+    "repeat instead of at or in_minutes: `repeat.cron` is when invites go out; the meeting starts " +
+    "`prep_minutes` (default 5) minutes later.",
   inputSchema: schema(
     {
       title: text,
@@ -37,6 +42,13 @@ const scheduleTool = {
       in_minutes: { type: "integer", minimum: 0, maximum: maxDaysAhead * 24 * 60 },
       timebox_minutes: { type: "integer", minimum: 5, maximum: 180 },
       max_rounds_per_item: { type: "integer", minimum: 1, maximum: 4 },
+      prep_minutes: {
+        type: "integer",
+        minimum: 5,
+        maximum: 120,
+        description: "Give each participant a prep turn this many minutes before the start",
+      },
+      repeat: schema({ cron: text, timezone: { type: "string", description: "IANA zone" } }),
     },
     ["title", "agenda", "participants"],
   ),
@@ -128,8 +140,19 @@ const Schedule = z
       .optional(),
     timebox_minutes: z.number().int().min(5).max(180).default(30),
     max_rounds_per_item: z.number().int().min(1).max(4).default(2),
+    prep_minutes: z.number().int().min(5).max(120).optional(),
+    repeat: z
+      .object({
+        cron: z.string().trim().min(1).max(100),
+        timezone: z.string().trim().min(1).max(100),
+      })
+      .optional(),
   })
-  .refine(({ at, in_minutes }) => (at === undefined) !== (in_minutes === undefined));
+  .refine(({ at, in_minutes, repeat }) =>
+    repeat
+      ? at === undefined && in_minutes === undefined
+      : (at === undefined) !== (in_minutes === undefined),
+  );
 
 const Prompt = z.string().trim().min(1).max(2000);
 const StartItem = z.object({ item_id: z.string(), prompt: Prompt });
@@ -185,8 +208,11 @@ function schedule(store: EventStore, grant: Grant, args: unknown) {
     data.at === undefined
       ? new Date(now.getTime() + (data.in_minutes ?? 0) * 60_000).toISOString()
       : new Date(data.at).toISOString();
-  if (badTime(scheduledAt, now.toISOString())) {
-    return refused("bad_time");
+  const problem = data.repeat
+    ? scheduleProblem(data.repeat, now.toISOString())
+    : badTime(scheduledAt, now.toISOString()) && "bad_time";
+  if (problem) {
+    return refused(problem);
   }
   const mine = store.rooms
     .listRooms()
@@ -208,7 +234,7 @@ function schedule(store: EventStore, grant: Grant, args: unknown) {
     return refused("not_in_room");
   }
   const ids = [...new Set(picked.flatMap((bot) => (bot ? [bot.id] : [])))];
-  if (ids.length > 8 || store.meetings.atLiveLimit(grant.botId)) {
+  if (ids.length > 8 || (!data.repeat && store.meetings.atLiveLimit(grant.botId))) {
     return refused("too_many");
   }
   let roomId = room?.id;
@@ -224,6 +250,17 @@ function schedule(store: EventStore, grant: Grant, args: unknown) {
       return refused("room_required");
     }
   }
+  if (data.repeat) {
+    return repeat(store, grant, data.repeat, {
+      roomId,
+      title: data.title,
+      participants: ids,
+      agenda: data.agenda,
+      timeboxMin: data.timebox_minutes,
+      maxRoundsPerItem: data.max_rounds_per_item,
+      prepMinutes: data.prep_minutes ?? null,
+    });
+  }
   const meeting = store.meetings.schedule({
     facilitatorBotId: grant.botId,
     roomId,
@@ -235,6 +272,7 @@ function schedule(store: EventStore, grant: Grant, args: unknown) {
     maxRoundsPerItem: data.max_rounds_per_item,
     createdByRunId: grant.runId,
     chain: { chainId: grant.chainId, hop: grant.hop, depth: grant.depth },
+    prepMinutes: data.prep_minutes ?? null,
   });
   if ("refused" in meeting) {
     return refused(meeting.refused);
@@ -246,6 +284,41 @@ function schedule(store: EventStore, grant: Grant, args: unknown) {
     scheduled_at: meeting.scheduledAt,
     note: "Invites are sent. End your turn; you are woken in the room when the meeting starts.",
   });
+}
+
+function repeat(
+  store: EventStore,
+  grant: Grant,
+  schedule: { cron: string; timezone: string },
+  fields: MeetingTemplate,
+) {
+  const { data: meeting } = MeetingTemplate.safeParse(fields);
+  if (!meeting) {
+    return refused("invalid_arguments for schedule_meeting");
+  }
+  const verdict = checkRoutineCreate({ source: grant.source });
+  const approved = verdict.verdict === "allow";
+  const now = new Date().toISOString();
+  const routine = store.createRoutine({
+    ...schedule,
+    botId: grant.botId,
+    name: meeting.title.slice(0, 80),
+    prompt: meeting.title,
+    enabled: approved,
+    skipIfLaterMins: null,
+    createdByRunId: grant.runId,
+    approvedAt: approved ? now : null,
+    meeting,
+  });
+  trackUsage(routineCreated(routine));
+  return approved
+    ? answer({ status: "repeating", routine_id: routine.id, next_invite_at: routine.nextFireAt })
+    : answer({
+        status: "awaiting_approval",
+        routine_id: routine.id,
+        reason: verdict.verdict === "refuse" ? verdict.reason : null,
+        note: "It stays off until the owner turns it on.",
+      });
 }
 
 // The engine may have cached its tool list, so every call checks the caller's role again.

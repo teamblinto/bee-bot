@@ -568,6 +568,7 @@ export function createSupervisor({
       const runsItself = (botId: string) => boxesReady() && store.getBot(botId)?.boundary === "box";
       store.fireDueRoutines(now, runsItself);
       store.fireNudges(now, runsItself);
+      store.fireMeetingPrep(now, runsItself);
       store.meetings.tick(now, attended());
       waits.tick(now);
       store.continuations.expireContinuations();

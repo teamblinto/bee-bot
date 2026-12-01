@@ -58,7 +58,8 @@ export type MeetingDelivery = {
   wake(roomId: string, botId: string, key: string, attended: boolean, chain: ChainPoint): boolean;
   // Inside the caller's transaction.
   createActionTask(input: ActionTaskInput): Task | { refused: string };
-  proposeTeamMemory(botId: string, meetingId: string, text: string): void;
+  // Runs after the caller's transaction commits, in its own, and never throws.
+  proposeTeamMemory(input: { botId: string; text: string; sourceRef: string }): void;
   cancelWakesByKey(prefix: string): void;
 };
 
@@ -68,7 +69,7 @@ export const maxDaysAhead = 7;
 const maxLivePerFacilitator = 3;
 export const openGraceMs = 60 * 60_000;
 export const hardStopMs = 10 * 60_000;
-const teamMemoryChars = 2000;
+const maxDecisionProposals = 10;
 
 // The model's clock can lag a little, so a time up to a minute past still counts as now.
 export const badTime = (at: string, now: string) =>
@@ -258,28 +259,6 @@ export function renderMinutes(meeting: Meeting, names: Map<string, string>) {
   );
 }
 
-// Undefined when the meeting decided and assigned nothing, so there is nothing to keep.
-function teamMemoryText(meeting: Meeting, names: Map<string, string>) {
-  const decisions = meeting.records.filter(({ kind }) => kind === "decision");
-  const actions = meeting.records.filter(({ kind }) => kind === "action");
-  if (decisions.length === 0 && actions.length === 0) {
-    return undefined;
-  }
-  const owner = ({ ownerIsHuman, ownerBotId }: MeetingRecord) =>
-    ownerIsHuman ? "Owner" : ((ownerBotId && names.get(ownerBotId)) ?? "a bot");
-  return [
-    `Meeting "${meeting.title}" (${dateOf(meeting)}).`,
-    ...(decisions.length > 0
-      ? [`Decisions: ${decisions.map(({ text }) => text).join("; ")}.`]
-      : []),
-    ...(actions.length > 0
-      ? [`Actions: ${actions.map((each) => `${each.text} (${owner(each)})`).join("; ")}.`]
-      : []),
-  ]
-    .join(" ")
-    .slice(0, teamMemoryChars);
-}
-
 const json = <T extends z.ZodType>(schema: T) =>
   z.string().transform((text): z.infer<T> => schema.parse(JSON.parse(text)));
 const MeetingRow = Meeting.omit({ records: true }).extend({
@@ -340,8 +319,16 @@ export function openMeetings(
   const insertMeeting = db.prepare(
     `INSERT INTO meetings (id, room_id, facilitator_bot_id, title, scheduled_at, timebox_min,
        status, participants_json, agenda_json, max_rounds_per_item, created_by_run_id,
-       created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, ?)`,
+       prep_minutes, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const selectPrepPending = db.prepare(
+    `SELECT id, prep_minutes AS prepMinutes, scheduled_at AS scheduledAt FROM meetings
+     WHERE status = 'scheduled' AND prep_minutes IS NOT NULL AND prep_sent_at IS NULL`,
+  );
+  const claimPrep = db.prepare(
+    `UPDATE meetings SET prep_sent_at = ? WHERE id = ? AND status = 'scheduled'
+       AND prep_minutes IS NOT NULL AND prep_sent_at IS NULL RETURNING id`,
   );
   const selectBotName = db.prepare("SELECT name FROM bots WHERE id = ?");
   const selectRoomName = db.prepare("SELECT name FROM rooms WHERE id = ?");
@@ -687,16 +674,84 @@ export function openMeetings(
     if ("refused" in closed) {
       throw new Error(`meeting ${id} did not close`);
     }
-    // Best effort: a failing memory write must not keep the meeting running.
-    const memory = teamMemoryText(closing, names);
-    try {
-      if (memory) {
-        deliver.proposeTeamMemory(meeting.facilitatorBotId, id, memory);
-      }
-    } catch (error) {
-      console.error(`beebotd: meeting ${id} team memory failed`, error);
+    for (const { id: recordId, text } of closing.records
+      .filter(({ kind }) => kind === "decision")
+      .slice(0, maxDecisionProposals)) {
+      deliver.proposeTeamMemory({
+        botId: meeting.facilitatorBotId,
+        text: `Decision (${meeting.title}, ${dateOf(meeting)}): ${text}`,
+        sourceRef: `meeting:${id}:${recordId}`,
+      });
     }
     return closed;
+  };
+
+  // Inside the caller's transaction.
+  const scheduleIn = (input: {
+    facilitatorBotId: string;
+    roomId: string;
+    title: string;
+    participants: string[];
+    agenda: string[];
+    scheduledAt: string;
+    timeboxMin: number;
+    maxRoundsPerItem: number;
+    createdByRunId: string | null;
+    chain: ChainPoint;
+    prepMinutes?: number | null;
+  }): Meeting | { refused: MeetingRefusal } => {
+    const now = new Date().toISOString();
+    const { facilitatorBotId, roomId, title, participants, scheduledAt, chain } = input;
+    if (badTime(scheduledAt, now)) {
+      return { refused: "bad_time" };
+    }
+    if (liveIn(roomId)) {
+      return { refused: "room_busy" };
+    }
+    if (atLiveLimit(facilitatorBotId)) {
+      return { refused: "too_many" };
+    }
+    const agenda: AgendaItem[] = input.agenda.map((itemTitle, index) => ({
+      id: String(index + 1),
+      title: itemTitle,
+      ownerBotId: null,
+      status: "pending",
+      summary: null,
+    }));
+    const id = NodeCrypto.randomUUID();
+    insertMeeting.run(
+      id,
+      roomId,
+      facilitatorBotId,
+      title,
+      scheduledAt,
+      input.timeboxMin,
+      JSON.stringify(participants),
+      JSON.stringify(agenda),
+      input.maxRoundsPerItem,
+      input.createdByRunId,
+      input.prepMinutes ?? null,
+      now,
+      now,
+    );
+    const invitees = participants.map((botId) => Invitee.parse(selectInvitee.get(botId)));
+    const facilitator = nameOf(facilitatorBotId);
+    const body =
+      `Meeting "${title}" at ${scheduledAt}. Facilitator: ${facilitator}. ` +
+      `Participants: ${invitees.map(({ name }) => name).join(", ")}. ` +
+      `Agenda: ${agenda.map((item) => `${item.id}. ${item.title}`).join(" ")}`;
+    const roomName = Named.parse(selectRoomName.get(roomId)).name;
+    const from = { botId: facilitatorBotId, ...chain };
+    deliver.post({ ...from, id: `meeting:${NodeCrypto.randomUUID()}`, roomId, body });
+    for (const { dmRoomId } of invitees) {
+      const notice = `${body} in ${roomName}`;
+      deliver.post({ ...from, id: NodeCrypto.randomUUID(), roomId: dmRoomId, body: notice });
+    }
+    const meeting = changed(id);
+    if (!meeting) {
+      throw new Error(`meeting ${id} was not saved`);
+    }
+    return meeting;
   };
 
   return {
@@ -1134,70 +1189,45 @@ export function openMeetings(
       return row !== undefined && /meeting/i.test(row.body);
     },
 
-    schedule: (input: {
-      facilitatorBotId: string;
-      roomId: string;
-      title: string;
-      participants: string[];
-      agenda: string[];
-      scheduledAt: string;
-      timeboxMin: number;
-      maxRoundsPerItem: number;
-      createdByRunId: string;
-      chain: ChainPoint;
-    }): Meeting | { refused: MeetingRefusal } =>
-      transaction(() => {
-        const now = new Date().toISOString();
-        const { facilitatorBotId, roomId, title, participants, scheduledAt, chain } = input;
-        if (badTime(scheduledAt, now)) {
-          return { refused: "bad_time" };
-        }
-        if (liveIn(roomId)) {
-          return { refused: "room_busy" };
-        }
-        if (atLiveLimit(facilitatorBotId)) {
-          return { refused: "too_many" };
-        }
-        const agenda: AgendaItem[] = input.agenda.map((itemTitle, index) => ({
-          id: String(index + 1),
-          title: itemTitle,
-          ownerBotId: null,
-          status: "pending",
-          summary: null,
-        }));
-        const id = NodeCrypto.randomUUID();
-        insertMeeting.run(
-          id,
-          roomId,
-          facilitatorBotId,
-          title,
-          scheduledAt,
-          input.timeboxMin,
-          JSON.stringify(participants),
-          JSON.stringify(agenda),
-          input.maxRoundsPerItem,
-          input.createdByRunId,
-          now,
-          now,
-        );
-        const invitees = participants.map((botId) => Invitee.parse(selectInvitee.get(botId)));
-        const facilitator = nameOf(facilitatorBotId);
-        const body =
-          `Meeting "${title}" at ${scheduledAt}. Facilitator: ${facilitator}. ` +
-          `Participants: ${invitees.map(({ name }) => name).join(", ")}. ` +
-          `Agenda: ${agenda.map((item) => `${item.id}. ${item.title}`).join(" ")}`;
-        const roomName = Named.parse(selectRoomName.get(roomId)).name;
-        const from = { botId: facilitatorBotId, ...chain };
-        deliver.post({ ...from, id: `meeting:${NodeCrypto.randomUUID()}`, roomId, body });
-        for (const { dmRoomId } of invitees) {
-          const notice = `${body} in ${roomName}`;
-          deliver.post({ ...from, id: NodeCrypto.randomUUID(), roomId: dmRoomId, body: notice });
-        }
-        const meeting = changed(id);
-        if (!meeting) {
-          throw new Error(`meeting ${id} was not saved`);
-        }
-        return meeting;
-      }),
+    schedule: (input: Parameters<typeof scheduleIn>[0]) => transaction(() => scheduleIn(input)),
+    scheduleIn,
+    prepTimes: () => PrepTimes.parse(selectPrepPending.all()),
+    // Marks the prep sent and returns each participant's prep frame, once per meeting.
+    claimPrep: (meetingId: string, now: string) => {
+      const meeting = get(meetingId);
+      if (!meeting || !claimPrep.get(now, meetingId)) {
+        return [];
+      }
+      const roomName = Named.parse(selectRoomName.get(meeting.roomId)).name;
+      const agenda = meeting.agenda.map((item) => `${item.id}. ${item.title}`).join(" ");
+      const body =
+        `[Meeting prep] "${meeting.title}" starts at ${meeting.scheduledAt} in ${roomName}. ` +
+        `Agenda: ${agenda} Prepare your update: memory_search your recent work. Reply with your ` +
+        "notes in a few lines; they go into the meeting record. If you have nothing to add, " +
+        "reply with exactly NO_RESPONSE.";
+      return meeting.participants.map((botId) => ({ botId, body }));
+    },
+    // A prep reply is best effort, so a meeting that has ended or is full drops it.
+    addPrepNote: (meetingId: string, botId: string, text: string, tainted: boolean) => {
+      const meeting = get(meetingId);
+      if (
+        !meeting ||
+        !meeting.participants.includes(botId) ||
+        !["scheduled", "open", "running"].includes(meeting.status) ||
+        meeting.records.length >= maxRecords
+      ) {
+        return;
+      }
+      addRecord(meeting, botId, tainted, {
+        kind: "note",
+        itemId: null,
+        ownerBotId: botId,
+        text: text.slice(0, 1000),
+      });
+    },
   };
 }
+
+const PrepTimes = z.array(
+  z.object({ id: z.string(), prepMinutes: z.number(), scheduledAt: z.string() }),
+);

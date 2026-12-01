@@ -75,8 +75,16 @@ function start(botId: string) {
   return claimed;
 }
 
-const finish = (runId: string, reply: string) =>
+// There's no cheap model here, so results pass the ACK gate at once, as they do in the app.
+function finish(runId: string, reply: string) {
   store.finishRun(runId, "boot", { status: "Completed", reason: null, reply, tools: [] });
+  const db = new DatabaseSync(NodePath.join(dataDir, "beebot.db"));
+  try {
+    db.exec("UPDATE wakes SET not_before = NULL WHERE idempotency_key LIKE 'result:%'");
+  } finally {
+    db.close();
+  }
+}
 
 const call = (run: { id: string; launch: { botId: string } }, name: string, args: unknown) =>
   JSON.parse(callBotTool(store, { id: run.id, botId: run.launch.botId }, name, args)) as Record<

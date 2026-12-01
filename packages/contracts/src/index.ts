@@ -811,7 +811,7 @@ export const MeetingTemplate = z.object({
   participants: z.array(z.string()).min(1).max(12),
   agenda: z.array(z.string().trim().min(1).max(200)).min(1).max(10),
   timeboxMin: z.number().int().min(5).max(240),
-  maxRoundsPerItem: z.number().int().min(1).max(3).default(2),
+  maxRoundsPerItem: z.number().int().min(1).max(4).default(2),
   prepMinutes: z.number().int().min(5).max(120).nullable(),
 });
 export type MeetingTemplate = z.infer<typeof MeetingTemplate>;

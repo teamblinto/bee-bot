@@ -45,6 +45,7 @@ import { openTakeovers } from "./takeovers.ts";
 import { openTeamRequests } from "./teamRequests.ts";
 import { openEffects } from "./effects.ts";
 import { openEgress } from "./egress.ts";
+import { routerTimeoutMs } from "./gates.ts";
 import { nudgeFrame, responsibilityFrame } from "./goals.ts";
 import { type BotLaunch, workingFolder } from "./engine.ts";
 import { openIngest } from "./ingest.ts";
@@ -57,7 +58,7 @@ import {
   clampLimits,
   type Verdict,
 } from "./limits.ts";
-import { parseManifest } from "./broker.ts";
+import { parseManifest, turnKind } from "./broker.ts";
 import { openPolicy } from "./policy.ts";
 import { outwardTool, type RecoveryVerdict } from "./recovery.ts";
 import { hardStopMs, type MeetingDelivery, openGraceMs, openMeetings } from "./meetings.ts";
@@ -1154,6 +1155,13 @@ const FoundMessage = ChatMessage.pick({ author: true, body: true, createdAt: tru
 const RowId = z.object({ rowid: z.number() });
 const Tainted = z.object({ tainted: z.number().transform(Boolean) });
 const Attended = z.object({ attended: z.number().transform(Boolean) });
+const PendingWake = IdRow.extend({ notBefore: z.string().nullable() });
+const HeldWake = Attended.extend({
+  source: WakeSource,
+  chainId: z.string().nullable(),
+  hop: z.number(),
+  depth: z.number(),
+});
 const Count = z.object({ count: z.number() });
 const Progress = z.object({
   noProgressRuns: z.number(),
@@ -1364,6 +1372,7 @@ export function openEventStore(dataDir: string) {
 
   const listeners = new Set<(event: ServerEvent) => void>();
   let uncommitted: ServerEvent[] = [];
+  let afterCommit: Array<() => void> = [];
 
   // Synchronous on purpose: no await can land inside a transaction. Listeners run after COMMIT,
   // so nobody hears of an event that could still roll back.
@@ -1375,14 +1384,23 @@ export function openEventStore(dataDir: string) {
       db.exec("COMMIT");
     } catch (error) {
       uncommitted = [];
+      afterCommit = [];
       db.exec("ROLLBACK");
       throw error;
     }
     const committed = uncommitted;
+    const later = afterCommit;
     uncommitted = [];
-    for (const event of committed) {
-      for (const listener of listeners) {
-        listener(event);
+    afterCommit = [];
+    try {
+      for (const event of committed) {
+        for (const listener of listeners) {
+          listener(event);
+        }
+      }
+    } finally {
+      for (const work of later) {
+        work();
       }
     }
     return result;
@@ -1707,7 +1725,7 @@ export function openEventStore(dataDir: string) {
   const insertWake = db.prepare(
     `INSERT OR IGNORE INTO wakes
      (id, bot_id, scope_id, idempotency_key, attended, source, chain_id, hop, depth, task_id,
-       status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+       not_before, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
   );
   // A wake that takes on a task runs on the task's chain.
   const joinWakeTask = db.prepare(
@@ -1715,7 +1733,8 @@ export function openEventStore(dataDir: string) {
      WHERE id = ?5 AND task_id IS NULL AND ?1 IS NOT NULL`,
   );
   const selectPendingWake = db.prepare(
-    "SELECT id FROM wakes WHERE scope_id = ? AND attended = ? AND status = 'pending'",
+    `SELECT id, not_before AS notBefore FROM wakes
+     WHERE scope_id = ? AND attended = ? AND status = 'pending'`,
   );
   const selectDueWakes = db.prepare(
     `SELECT ${wakeColumns} FROM wakes
@@ -1724,6 +1743,30 @@ export function openEventStore(dataDir: string) {
   const markWakeDone = db.prepare("UPDATE wakes SET status = 'done' WHERE id = ?");
   const setWakeNotBefore = db.prepare("UPDATE wakes SET not_before = ? WHERE id = ?");
   const releaseWake = db.prepare("UPDATE wakes SET not_before = NULL WHERE id = ?");
+  const heldByKey = "idempotency_key = ? AND status = 'pending' AND not_before IS NOT NULL";
+  const selectHeldWake = db.prepare(`SELECT 1 FROM wakes WHERE ${heldByKey}`);
+  const releaseHeld = db.prepare(`UPDATE wakes SET not_before = NULL WHERE ${heldByKey}`);
+  // Input that joins a held wake without releasing it, like a wait's notice, is a human line
+  // after the wake's own message, so a wake that took one on is never dropped.
+  const dropHeld = db.prepare(
+    `UPDATE wakes SET status = 'done' WHERE ${heldByKey} AND NOT EXISTS (
+       SELECT 1 FROM messages m JOIN scopes s ON s.room_id = m.room_id
+       WHERE s.id = wakes.scope_id AND m.author = 'human' AND m.event_seq > s.acked_event_seq
+         AND m.event_seq > (SELECT event_seq FROM messages WHERE id = ?2))`,
+  );
+  const dropOrReleaseHeld = (key: string, messageId: string) => {
+    if (dropHeld.run(key, messageId).changes > 0) {
+      return true;
+    }
+    releaseHeld.run(key);
+    return false;
+  };
+  // A wake done without a run was cancelled, by a stop or an archive, not answered.
+  const selectLiveWakeByKey = db.prepare(
+    `SELECT attended, source, chain_id AS chainId, hop, depth FROM wakes
+     WHERE idempotency_key = ?
+       AND (status = 'pending' OR EXISTS (SELECT 1 FROM runs WHERE wake_id = wakes.id))`,
+  );
   const cancelPendingWakes = db.prepare(
     "UPDATE wakes SET status = 'done' WHERE bot_id = ? AND status = 'pending'",
   );
@@ -1733,14 +1776,15 @@ export function openEventStore(dataDir: string) {
        AND (scope_id = ?2 OR (?3 = 0 AND scope_id NOT IN
          (SELECT s.id FROM scopes s JOIN rooms r ON r.id = s.room_id WHERE r.hidden = 1)))`,
   );
-  // A human's message is never served by a nudge's restricted turn.
+  // A human's message is never served by a nudge's or prep's restricted turn.
   const retireNudgeWake = db.prepare(
-    `UPDATE wakes SET status = 'done'
-     WHERE scope_id = ? AND status = 'pending' AND idempotency_key LIKE 'message:nudge:%'`,
+    `UPDATE wakes SET status = 'done' WHERE scope_id = ? AND status = 'pending'
+       AND (idempotency_key LIKE 'message:nudge:%' OR idempotency_key LIKE 'message:prep:%')`,
   );
   const selectQueuedNudgeRuns = db.prepare(
     `SELECT r.id FROM runs r JOIN wakes w ON w.id = r.wake_id
-     WHERE r.scope_id = ? AND r.status = 'Queued' AND w.idempotency_key LIKE 'message:nudge:%'`,
+     WHERE r.scope_id = ? AND r.status = 'Queued'
+       AND (w.idempotency_key LIKE 'message:nudge:%' OR w.idempotency_key LIKE 'message:prep:%')`,
   );
   const cancelWakesByKey = db.prepare(
     "UPDATE wakes SET status = 'done' WHERE status = 'pending' AND idempotency_key LIKE ? || '%'",
@@ -2018,8 +2062,8 @@ export function openEventStore(dataDir: string) {
   );
   const insertRoutine = db.prepare(
     `INSERT INTO routines (id, bot_id, name, prompt, cron, timezone, enabled, skip_if_later_mins,
-       next_fire_at, created_by_run_id, approved_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       next_fire_at, created_by_run_id, approved_at, created_at, meeting_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const insertWakeup = db.prepare(
     `INSERT INTO routines (id, bot_id, name, prompt, kind, fire_at, timezone, enabled,
@@ -2057,7 +2101,7 @@ export function openEventStore(dataDir: string) {
   const setSetupFailures = db.prepare("UPDATE routines SET setup_failures = ? WHERE id = ?");
   const markRoutineAttempt = db.prepare("UPDATE routines SET last_attempt_at = ? WHERE id = ?");
   const selectLastHumanMessage = db.prepare(
-    "SELECT MAX(created_at) AS at FROM messages WHERE author = 'human' AND id NOT LIKE 'nudge:%'",
+    "SELECT MAX(created_at) AS at FROM messages WHERE author = 'human' AND id NOT LIKE 'nudge:%' AND id NOT LIKE 'prep:%'",
   );
   const selectStaleTasks = db.prepare(
     `SELECT id, goal, status, COALESCE(progress_at, created_at) AS lastProgress FROM tasks t
@@ -2442,6 +2486,7 @@ export function openEventStore(dataDir: string) {
     source: WakeSource,
     { chainId, hop, depth }: ChainPoint = { chainId: null, hop: 0, depth: 0 },
     taskId: string | null = null,
+    notBefore: string | null = null,
   ) {
     // An archived bot never runs, so nothing may queue work for it.
     if (isArchived(scope.botId)) {
@@ -2458,9 +2503,10 @@ export function openEventStore(dataDir: string) {
       hop,
       depth,
       taskId,
+      notBefore,
       new Date().toISOString(),
     );
-    if (changes > 0 && !key.startsWith("message:nudge:")) {
+    if (changes > 0 && !/^message:(?:nudge|prep):/.test(key)) {
       retireNudge(scope.id);
     }
   }
@@ -2577,6 +2623,7 @@ export function openEventStore(dataDir: string) {
     attended: boolean,
     source: WakeSource,
     chain: ChainPoint,
+    notBefore: string | null = null,
   ) {
     for (const botId of botIds) {
       if (isArchived(botId)) {
@@ -2599,12 +2646,15 @@ export function openEventStore(dataDir: string) {
       }
       const row = selectScopeForBot.get(roomId, botId);
       const scope = row ? Scope.parse(row) : undefined;
-      const pending = scope && selectPendingWake.get(scope.id, attended ? 1 : 0);
-      if (scope && !pending) {
-        addWake(scope, `${key}:${botId}`, attended, source, chain);
+      const found = scope && selectPendingWake.get(scope.id, attended ? 1 : 0);
+      const pending = found ? PendingWake.parse(found) : undefined;
+      // A gate may drop or redirect a held wake, so a bot's mention gets a wake of its own. That
+      // wake still waits out the no-progress backoff.
+      if (scope && (!pending || (source === "mention" && pending.notBefore !== null))) {
+        addWake(scope, `${key}:${botId}`, attended, source, chain, null, notBefore);
       } else if (pending && source !== "mention") {
         // A human's message joins the held wake, and their input never waits.
-        releaseWake.run(IdRow.parse(pending).id);
+        releaseWake.run(pending.id);
       }
     }
   }
@@ -2678,7 +2728,7 @@ export function openEventStore(dataDir: string) {
       // notice is no sign the owner is back, and it waits out the no-progress backoff.
       addMessage(message, mentions);
       attachmentStore.claim(message.id, room.id, attachmentIds);
-      const nudge = input.id.startsWith("nudge:");
+      const nudge = /^(?:nudge|prep):/.test(input.id);
       if (source !== "wait" && !nudge) {
         resumeRoutines();
       }
@@ -2706,15 +2756,29 @@ export function openEventStore(dataDir: string) {
     attachmentStore.claim(message.id, room.id, attachmentIds);
     resumeRoutines();
     rooms.startRound(room.id, fresh.chainId, now);
-    wakeMembers(room.id, addressed, `message:${input.id}`, input.attended, source, fresh);
+    // In an auto room the fallback's wake waits for the router, or fires when the hold runs out.
+    const hold = addressed.auto ? new Date(Date.now() + routerTimeoutMs).toISOString() : null;
+    const key = `message:${input.id}`;
+    wakeMembers(room.id, addressed.botIds, key, input.attended, source, fresh, hold);
     return "sent";
+  }
+
+  // An archived lead would only post its notice, so a live default answers instead. With no
+  // default the lead keeps the message, so the owner sees the notice rather than a refusal.
+  function skipsLead({ leadBotId, defaultBotId }: Room) {
+    return (
+      leadBotId !== null &&
+      isArchived(leadBotId) &&
+      defaultBotId !== null &&
+      !isArchived(defaultBotId)
+    );
   }
 
   // While a meeting runs, the owner steers its facilitator and nobody else.
   function ownerAddresses(room: Room, body: string, replyToBotId: string | null, now: string) {
     const meeting = meetings.live(room.id);
     if (meeting?.status === "running") {
-      return [meeting.facilitatorBotId];
+      return { botIds: [meeting.facilitatorBotId], auto: undefined };
     }
     const routed = route({
       body,
@@ -2723,7 +2787,7 @@ export function openEventStore(dataDir: string) {
       replyToBotId,
       authorBotId: null,
       mode: room.responderMode,
-      leadBotId: room.leadBotId,
+      leadBotId: skipsLead(room) ? null : room.leadBotId,
     });
     if (routed.kind !== "wake") {
       return routed.kind === "ambiguous" ? "ambiguous_mention" : "no_bot_addressed";
@@ -2738,7 +2802,7 @@ export function openEventStore(dataDir: string) {
           checkMentionWake(roomLimits, { chain: null, mentions: index + 1, now }).verdict ===
           "refuse",
       );
-    return refused ? "mention_limit" : routed.botIds;
+    return refused ? "mention_limit" : routed;
   }
 
   // The owner is back, so routines paused while they were away run again.
@@ -3077,8 +3141,8 @@ export function openEventStore(dataDir: string) {
     });
   const tasks = openTasks(db, tx, {
     post: postAsBot,
-    wake: (scopeId, key, attended, chain) =>
-      addWake(getScope(scopeId), key, attended, "task", chain),
+    wake: (scopeId, key, attended, chain, notBefore) =>
+      addWake(getScope(scopeId), key, attended, "task", chain, null, notBefore ?? null),
     unanswered: (scopeId) => unackedInput(getScope(scopeId)).some(fromOwner),
     timer: (task, { scopeId, roomId }, { source, id, body }) => {
       const { chainId, hop, depth } = task;
@@ -3117,18 +3181,27 @@ export function openEventStore(dataDir: string) {
         },
         maxActionFanOut,
       ),
-    proposeTeamMemory: (botId, meetingId, text) =>
-      saveMemory(
-        newMemory({
-          botId,
-          type: "project",
-          source: "agent",
-          sourceRef: `meeting:${meetingId}`,
-          status: "pending",
-          scope: "team",
-          text,
-        }),
-      ),
+    // Best effort, after the close commits: a failing memory write must not keep a meeting open.
+    proposeTeamMemory: ({ botId, text, sourceRef }) =>
+      afterCommit.push(() => {
+        try {
+          transaction(() =>
+            saveMemory(
+              newMemory({
+                botId,
+                type: "project",
+                source: "agent",
+                sourceRef,
+                status: "pending",
+                scope: "team",
+                text,
+              }),
+            ),
+          );
+        } catch (error) {
+          console.error(`beebotd: ${sourceRef} team memory failed`, error);
+        }
+      }),
     cancelWakesByKey: (prefix) => cancelWakesByKey.run(prefix),
   });
   // A delegation is done once the child exists, whether or not it has finished.
@@ -3188,6 +3261,33 @@ export function openEventStore(dataDir: string) {
           bot.unattendedLane === "subscription",
       );
 
+  // A template firing books its meeting instead of waking the facilitator, so a busy bot is fine.
+  // Any refusal skips the slot: the template outlived its room or people, or the room is booked.
+  const scheduleFromTemplate = (routine: Routine, template: MeetingTemplate, firingId: string) => {
+    const now = new Date();
+    const present = rooms.namedMembers(template.roomId).map(({ id }) => id);
+    const meeting = [routine.botId, ...template.participants].every(
+      (botId) => present.includes(botId) && !isArchived(botId),
+    )
+      ? meetings.scheduleIn({
+          ...template,
+          facilitatorBotId: routine.botId,
+          scheduledAt: new Date(now.getTime() + (template.prepMinutes ?? 5) * 60_000).toISOString(),
+          createdByRunId: null,
+          chain: { chainId: null, hop: 0, depth: 0 },
+        })
+      : undefined;
+    if (!meeting || "refused" in meeting) {
+      endOpenFiring(routine.id, "skipped", "disabled");
+      return "skipped";
+    }
+    const started = RoutineFiring.parse(startAttempt.get(now.toISOString(), firingId, firingId));
+    emit({ type: "firing.changed", firing: started });
+    markRoutineAttempt.run(now.toISOString(), routine.id);
+    emit({ type: "routine.changed", routine: RoutineRow.parse(selectRoutine.get(routine.id)) });
+    return "started";
+  };
+
   // `automatic`: the routine runs on its own, so no person's click is needed.
   const startFiring = (id: string, attended: boolean, automatic: boolean) =>
     transaction(() => {
@@ -3222,6 +3322,9 @@ export function openEventStore(dataDir: string) {
       const held = taskId !== undefined && tasks.getTask(taskId)?.status === "waiting";
       if (!held && status === "paused") {
         return "bot_paused";
+      }
+      if (routine.meeting) {
+        return scheduleFromTemplate(routine, routine.meeting, id);
       }
       if (!held && selectActiveRun.get(botId)) {
         return "bot_busy";
@@ -3274,6 +3377,32 @@ export function openEventStore(dataDir: string) {
         if (getBot(botId)?.pauseReason === "browser_session") {
           setPause(botId, null);
         }
+      }),
+    getMessage: (id: string) => {
+      const row = selectMessage.get(id);
+      return row ? MessageRow.parse(row) : undefined;
+    },
+    isWakeHeld: (key: string) => selectHeldWake.get(key) !== undefined,
+    skipsLead,
+    releaseHeldWake: (key: string) => releaseHeld.run(key).changes > 0,
+    dropHeldWake: (key: string, messageId: string) =>
+      transaction(() => dropOrReleaseHeld(key, messageId)),
+    // An explicit mention may have released the held wake already: the pick is woken anyway. A
+    // stop that cancelled it wakes no one.
+    redirectHeldWake: (key: string, message: { id: string; roomId: string }, botId: string) =>
+      transaction(() => {
+        const row = selectLiveWakeByKey.get(key);
+        if (!row) {
+          return false;
+        }
+        const { attended, source, chainId, hop, depth } = HeldWake.parse(row);
+        dropOrReleaseHeld(key, message.id);
+        wakeMembers(message.roomId, [botId], `auto:${key}`, attended, source, {
+          chainId,
+          hop,
+          depth,
+        });
+        return true;
       }),
     // A line from Bee in the room of the run, under the bot's name.
     postRunNotice: (runId: string, body: string) =>
@@ -3597,7 +3726,11 @@ export function openEventStore(dataDir: string) {
     getRoutine,
     createRoutine: (
       fields: RoutineFields &
-        Pick<Routine, "botId"> & { createdByRunId?: string; approvedAt?: string | null },
+        Pick<Routine, "botId"> & {
+          createdByRunId?: string;
+          approvedAt?: string | null;
+          meeting?: MeetingTemplate;
+        },
     ) =>
       transaction(() => {
         const now = new Date().toISOString();
@@ -3618,6 +3751,7 @@ export function openEventStore(dataDir: string) {
           createdByRunId,
           approvedAt,
           now,
+          fields.meeting ? JSON.stringify(fields.meeting) : null,
         );
         const routine = RoutineRow.parse(selectRoutine.get(id));
         emit({ type: "routine.changed", routine });
@@ -3715,6 +3849,7 @@ export function openEventStore(dataDir: string) {
           createdByRunId,
           approved ? now : null,
           now,
+          null,
         );
         linkRoutine.run(task.id, id);
         const routine = RoutineRow.parse(selectRoutine.get(id));
@@ -3885,6 +4020,28 @@ export function openEventStore(dataDir: string) {
       }
     },
 
+    // Each participant that runs unattended gets one prep turn in its DM, by message id.
+    fireMeetingPrep: (now: string, runsItself: (botId: string) => boolean) => {
+      for (const { id, scheduledAt, prepMinutes } of meetings.prepTimes()) {
+        if (Date.parse(scheduledAt) - prepMinutes * 60_000 > Date.parse(now)) {
+          continue;
+        }
+        try {
+          transaction(() => {
+            for (const { botId, body } of meetings.claimPrep(id, now)) {
+              const bot = getBot(botId);
+              if (bot && runsItself(botId)) {
+                const prep = { id: `prep:${id}:${botId}`, roomId: bot.roomId, body };
+                postMessage({ ...prep, attended: false }, "routine");
+              }
+            }
+          });
+        } catch (error) {
+          console.error(`beebotd: prep for meeting ${id} failed`, error);
+        }
+      }
+    },
+
     // Only a person's click reaches this. `attended` can't stand in for one: it says a client is
     // connected, not that anybody decided anything.
     startFiring: (id: string, attended: boolean) => startFiring(id, attended, false),
@@ -3951,10 +4108,16 @@ export function openEventStore(dataDir: string) {
           return endsAt === null ? [] : [Date.parse(endsAt), Date.parse(endsAt) + hardStopMs];
         },
       );
+      const prepTimes = meetings
+        .prepTimes()
+        .map(({ scheduledAt, prepMinutes }) => Date.parse(scheduledAt) - prepMinutes * 60_000);
       const stored = LastActivity.parse(selectNextDue.get(now)).at;
-      const times = [...routines, ...meetingTimes, ...(stored ? [Date.parse(stored)] : [])].filter(
-        (time) => time > after,
-      );
+      const times = [
+        ...routines,
+        ...meetingTimes,
+        ...prepTimes,
+        ...(stored ? [Date.parse(stored)] : []),
+      ].filter((time) => time > after);
       return times.length > 0 ? new Date(Math.min(...times)).toISOString() : null;
     },
     queuedRuns: () => z.array(QueuedRun).parse(selectQueuedRuns.all()),
@@ -4252,6 +4415,12 @@ export function openEventStore(dataDir: string) {
           }
           advanceAck.run(run.inputHighSeq, run.scopeId);
           advanceDelivered.run(run.inputHighSeq, run.scopeId);
+          const wake = RunWake.safeParse(selectRunWake.get(run.id)).data;
+          const meetingId =
+            wake && turnKind(wake.key) === "prep" ? /prep:([^:]+):/.exec(wake.key)?.[1] : undefined;
+          if (replied && meetingId && body.trim() !== "" && !isNoResponse(body)) {
+            meetings.addPrepNote(meetingId, run.botId, body, isTainted(run.id));
+          }
         }
         recordRun(run);
         endAttempt(run, finished, now);

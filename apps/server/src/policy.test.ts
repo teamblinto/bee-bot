@@ -7,9 +7,17 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { initiatorOf } from "./audit.ts";
 import { botTools } from "./botTools.ts";
+import { browserToolNames } from "./browser.ts";
 import { ruleFor } from "./broker.ts";
+import { beeTools as claudeTools } from "./claude.ts";
+import { beeTools as codexTools } from "./codex.ts";
+import { computerToolNames } from "./computer.ts";
+import { cuaToolNames } from "./cuaScreen.ts";
+import { meetingTools } from "./meetingTools.ts";
+import { memoryTools } from "./memory.ts";
 import { auditQuery } from "./policy.ts";
 import { type EventStore, migrate, migrations, openEventStore } from "./store.ts";
+import { teamTools } from "./team.ts";
 
 let dataDir: string;
 let store: EventStore;
@@ -108,6 +116,14 @@ describe("turn scope", () => {
     expect(store.policy.check(run, "Bash", { command: "ls" })).toEqual(turnScope);
     expect(store.policy.check(run, "delegate", {})).toEqual(turnScope);
     expect(lastAudit()).toMatchObject({ status: "deny", reason: "turn_scope", tool: "delegate" });
+    expect(store.policy.check(run, "create_bot", {})).toEqual(turnScope);
+    expect(store.policy.check(run, "start_item", {})).toEqual(turnScope);
+  });
+
+  it("a prep turn may not use the team or meeting tools", () => {
+    const run = keyRun(`prep:${crypto.randomUUID()}`);
+    expect(store.policy.check(run, "create_bot", {})).toEqual(turnScope);
+    expect(store.policy.check(run, "schedule_meeting", {})).toEqual(turnScope);
   });
 
   it("a normal turn can fork, and a fork turn can't", () => {
@@ -118,8 +134,27 @@ describe("turn scope", () => {
     expect(store.policy.check(run, "delegate", {}).kind).toBe("allow");
   });
 
+  it("a fork turn may not use the team or meeting tools", () => {
+    const run = keyRun(`task:fork:${crypto.randomUUID()}`);
+    for (const { name } of [...teamTools, ...meetingTools]) {
+      expect(store.policy.check(run, name, {})).toEqual(turnScope);
+    }
+  });
+
   it("every bot tool has a rule, since the broker refuses unlisted tools", () => {
     expect(botTools.map(({ name }) => name).filter((name) => !ruleFor(name))).toEqual([]);
+  });
+
+  // An engine never calls a tool missing from its list: Codex hides it, and Claude refuses it.
+  it("both engines list every bee tool beebotd serves, and nothing else", () => {
+    const served = [...memoryTools, ...botTools, ...teamTools, ...meetingTools].map(
+      ({ name }) => name,
+    );
+    const screen = new Set([...browserToolNames, ...computerToolNames, ...cuaToolNames]);
+    const claude = claudeTools.map((name) => name.replace(/^mcp__bee__/, ""));
+    expect(new Set(codexTools)).toEqual(new Set(served));
+    expect(new Set(claude.filter((name) => !screen.has(name)))).toEqual(new Set(served));
+    expect(claudeTools.every((name) => name.startsWith("mcp__bee__"))).toBe(true);
   });
 });
 

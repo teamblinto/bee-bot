@@ -723,6 +723,7 @@ const errorSentences: Record<string, string> = {
   not_member: "That bot isn't in this room.",
   too_many_members: "Everyone answering works for rooms of up to 6 bots.",
   default_bot_required: "Pick a default bot for this room first.",
+  auto_needs_fallback: "Auto needs a lead or a default bot to answer when the small model can't.",
   bot_archived: "That bot is archived. Restore it first.",
   attachment_not_found: "A file wasn't uploaded, or was already sent. Attach it again.",
   attachment_too_large: "A file can be at most 50 MB.",

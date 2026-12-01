@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { callBotTool } from "./botTools.ts";
+import { ackTimeoutMs } from "./gates.ts";
 import { canTransition, matchOption, meetingFrame, renderMinutes, turnCap } from "./meetings.ts";
 import { callMeetingTool, meetingToolsFor } from "./meetingTools.ts";
 import { type EventStore, openEventStore } from "./store.ts";
@@ -799,7 +800,9 @@ describe("records and decisions", () => {
     finish(start(dee.id).id, "Mocked.");
     expect(messagesIn(room.id).at(-1)?.body).toBe("Mocked.");
     expect(store.tasks.getTask(task?.id ?? "")?.status).toBe("done");
-    expect(store.dueWakes(new Date().toISOString()).some((w) => w.botId === ava.id)).toBe(true);
+    expect(store.isWakeHeld(`result:${task?.id ?? ""}`)).toBe(true);
+    const afterAck = new Date(Date.now() + ackTimeoutMs).toISOString();
+    expect(store.dueWakes(afterAck).some((w) => w.botId === ava.id)).toBe(true);
   });
 
   it("carries a tainted facilitator's taint to the action task", () => {
@@ -1083,7 +1086,7 @@ describe("closing", () => {
     expect(text.indexOf("### Notes")).toBeLessThan(text.indexOf("### Deferred"));
   });
 
-  it("close_meeting posts minutes, proposes one pending team memory, cancels pending meeting wakes", () => {
+  it("close_meeting posts minutes and cancels pending meeting wakes", () => {
     const { room, id, ava1 } = running();
     call(ava1, "start_item", { item_id: "1", prompt: "Go" });
     call(ava1, "record", { kind: "decision", text: "x".repeat(1500) });
@@ -1097,13 +1100,36 @@ describe("closing", () => {
     expect(messagesIn(room.id).at(-1)?.id).toBe(m?.minutesMessageId);
     expect(m?.minutesMessageId).toMatch(/^minutes:/);
     expect(messagesIn(room.id).at(-1)?.body).not.toContain("Closed by Bee");
-    const [proposal, ...more] = teamProposals();
-    expect(more).toEqual([]);
-    expect(proposal?.text).toMatch(/^Meeting "Sprint" \(/);
-    expect(proposal?.text.length).toBe(2000);
     expect(meetingWakes()).toEqual([]);
     expect(names(meetingToolsFor(store, ava1.id))).not.toContain("start_item");
     expect(call(ava1, "close_meeting", {}).reason).toBe("not_running");
+  });
+
+  it("closing a meeting proposes each decision to team memory", () => {
+    const { ava, id, ava1 } = running();
+    call(ava1, "record", { kind: "decision", text: "Ship Friday" });
+    call(ava1, "record", { kind: "note", text: "Design is late" });
+    call(ava1, "record", { kind: "decision", text: "Drop dark mode" });
+    call(ava1, "close_meeting", {});
+    const m = store.meetings.get(id) ?? expect.fail("no meeting");
+    const day = (m.startedAt ?? "").slice(0, 10);
+    const decisions = m.records.filter(({ kind }) => kind === "decision");
+    expect(teamProposals()).toEqual(
+      decisions.map((each) =>
+        expect.objectContaining({
+          botId: ava.id,
+          type: "project",
+          sourceRef: `meeting:${id}:${each.id}`,
+          text: `Decision (Sprint, ${day}): ${each.text}`,
+        }),
+      ),
+    );
+    const [first] = teamProposals();
+    expect(store.decideMemory(first?.id ?? "", "approve")).toBe(true);
+    expect(store.state().memories.find((x) => x.id === first?.id)).toMatchObject({
+      scope: "team",
+      status: "active",
+    });
   });
 
   it("closes with minutes posted even when the team memory proposal fails", () => {
@@ -1118,6 +1144,27 @@ describe("closing", () => {
     expect(m?.status).toBe("closed");
     expect(messagesIn(room.id).at(-1)?.id).toBe(m?.minutesMessageId);
     expect(teamProposals()).toEqual([]);
+  });
+
+  it("proposes decisions even when an event listener throws during close", () => {
+    const { ava1 } = running();
+    call(ava1, "record", { kind: "decision", text: "Ship Friday" });
+    store.onEvent((event) => {
+      if (event.type === "meeting.changed" && event.meeting.status === "closed") {
+        throw new Error("listener broke");
+      }
+    });
+    expect(() => call(ava1, "close_meeting", {})).toThrow("listener broke");
+    expect(teamProposals()).toHaveLength(1);
+  });
+
+  it("proposes at most ten decisions per meeting", () => {
+    const { ava1 } = running();
+    for (let i = 0; i < 12; i++) {
+      call(ava1, "record", { kind: "decision", text: `Decision ${i}` });
+    }
+    call(ava1, "close_meeting", {});
+    expect(teamProposals()).toHaveLength(10);
   });
 
   it("proposes no team memory when nothing was decided or assigned", () => {
@@ -1235,4 +1282,137 @@ describe("closing", () => {
       expect(meetingWakes().map(({ botId }) => botId)).toEqual([ava.id]);
     },
   );
+});
+
+describe("meeting prep", () => {
+  function prepped() {
+    const team = product();
+    store.policy.setBotManifest(team.ava.id, [teamManageGrant]);
+    say(team.ava.roomId, "Set up a meeting");
+    const run = start(team.ava.id);
+    expect(call(run, "schedule_meeting", { ...sprint, prep_minutes: 4 })).toMatchObject({
+      reason: "invalid_arguments for schedule_meeting",
+    });
+    const res = call(run, "schedule_meeting", { ...sprint, in_minutes: 9, prep_minutes: 10 });
+    finish(run.id);
+    const meeting = store.meetings.get(res.meeting_id ?? "") ?? expect.fail("no meeting");
+    return { ...team, meeting };
+  }
+  const prepIds = () =>
+    store
+      .state()
+      .messages.filter(({ id }) => id.startsWith("prep:"))
+      .map(({ id }) => id);
+
+  it("sends prep before the meeting and records the notes", () => {
+    const { bo, cy, dee, meeting } = prepped();
+    const prepAt = new Date(Date.parse(meeting.scheduledAt) - 10 * 60_000).toISOString();
+    expect(store.nextDueAt(new Date(Date.parse(prepAt) - 60_000).toISOString())).toBe(prepAt);
+    const now = new Date().toISOString();
+    store.fireMeetingPrep(now, (botId) => botId !== dee.id);
+    store.fireMeetingPrep(now, () => true);
+    expect(prepIds()).toEqual([`prep:${meeting.id}:${bo.id}`, `prep:${meeting.id}:${cy.id}`]);
+    expect(store.nextDueAt(new Date(Date.parse(prepAt) - 60_000).toISOString())).not.toBe(prepAt);
+    const boRun = start(bo.id);
+    expect(boRun.prompt).toContain('[Meeting prep] "Sprint"');
+    finish(boRun.id, "Shipped checkout");
+    finish(start(cy.id).id, "NO_RESPONSE");
+    expect(store.meetings.get(meeting.id)?.records).toMatchObject([
+      { kind: "note", itemId: null, ownerBotId: bo.id, text: "Shipped checkout" },
+    ]);
+  });
+
+  it("records no blank prep note and none from a bot outside the meeting", () => {
+    const { ava, bo, meeting } = prepped();
+    store.fireMeetingPrep(new Date().toISOString(), () => true);
+    finish(start(bo.id).id, "  ");
+    store.meetings.addPrepNote(meeting.id, ava.id, "Not invited", false);
+    expect(store.meetings.get(meeting.id)?.records).toEqual([]);
+  });
+
+  it("gives a human message in the DM a normal turn instead of the pending prep", () => {
+    const { bo, meeting } = prepped();
+    store.fireMeetingPrep(new Date().toISOString(), () => true);
+    const id = crypto.randomUUID();
+    store.sendMessage({ id, roomId: bo.roomId, body: "status?", attended: true });
+    const run = start(bo.id);
+    expect(store.runWake(run.id)?.key).toBe(`message:${id}`);
+    expect(run.prompt).toContain("status?");
+    finish(run.id, "Working on checkout");
+    expect(store.meetings.get(meeting.id)?.records).toEqual([]);
+  });
+});
+
+describe("recurring meetings", () => {
+  const weekly = {
+    ...sprint,
+    in_minutes: undefined,
+    repeat: { cron: "0 9 * * 1", timezone: "UTC" },
+  };
+
+  function repeating() {
+    const team = product();
+    store.policy.setBotManifest(team.ava.id, [teamManageGrant]);
+    say(team.ava.roomId, "Set up a weekly meeting");
+    const run = start(team.ava.id);
+    const bad = { ...weekly, repeat: { cron: "* * * * *", timezone: "UTC" } };
+    expect(call(run, "schedule_meeting", bad).reason).toBe("schedule_too_frequent");
+    const res = call(run, "schedule_meeting", weekly);
+    expect(res.status).toBe("repeating");
+    const routine = store.getRoutine(res.routine_id ?? "") ?? expect.fail("no routine");
+    return { ...team, run, routine };
+  }
+
+  const fire = (routineId: string, minutesAgo: number) => {
+    const slot = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    db.prepare("UPDATE routines SET next_fire_at = ? WHERE id = ?").run(slot, routineId);
+    store.fireDueRoutines(new Date().toISOString(), () => true);
+  };
+  const meetingRows = () => rows("SELECT status, scheduled_at AS at FROM meetings");
+  const firings = () => rows("SELECT status FROM routine_firings ORDER BY rowid");
+  const skipped = () => rows("SELECT reason FROM routine_firings WHERE status = 'skipped'");
+
+  it("a recurring meeting schedules one meeting per slot", () => {
+    const { routine } = repeating();
+    expect(routine.meeting).toMatchObject({ title: "Sprint", prepMinutes: null });
+    expect(routine.enabled).toBe(true);
+    expect(meetingRows()).toEqual([]);
+    const before = Date.now();
+    fire(routine.id, 20);
+    store.fireDueRoutines(new Date().toISOString(), () => true);
+    const booked = meetingRows();
+    expect(booked).toMatchObject([{ status: "scheduled" }]);
+    const at = Date.parse(z.string().parse(booked[0]?.at));
+    expect(at - before).toBeGreaterThanOrEqual(5 * 60_000);
+    expect(at - before).toBeLessThan(6 * 60_000);
+    expect(firings()).toEqual([{ status: "ran" }]);
+  });
+
+  it("skips a slot whose room is still booked or whose people are gone", () => {
+    const { bo, routine } = repeating();
+    fire(routine.id, 30);
+    fire(routine.id, 20);
+    expect(meetingRows()).toHaveLength(1);
+    const id = z.object({ id: z.string() }).parse(db.prepare("SELECT id FROM meetings").get()).id;
+    store.meetings.cancel(id);
+    store.archiveBot(bo.id);
+    fire(routine.id, 10);
+    expect(meetingRows()).toHaveLength(1);
+    expect(firings()).toEqual([{ status: "ran" }, { status: "skipped" }, { status: "skipped" }]);
+    expect(skipped()).toEqual([{ reason: "disabled" }, { reason: "disabled" }]);
+  });
+
+  it("accepts the same rounds per item as a one-off meeting", () => {
+    const { run } = repeating();
+    const res = call(run, "schedule_meeting", { ...weekly, max_rounds_per_item: 4 });
+    expect(res.status).toBe("repeating");
+    expect(store.getRoutine(res.routine_id ?? "")?.meeting?.maxRoundsPerItem).toBe(4);
+  });
+
+  it("stops once its routine is deleted", () => {
+    const { routine } = repeating();
+    store.deleteRoutine(routine.id);
+    store.fireDueRoutines(new Date(Date.now() + 8 * 86_400_000).toISOString(), () => true);
+    expect(meetingRows()).toEqual([]);
+  });
 });
