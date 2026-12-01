@@ -1750,14 +1750,15 @@ export function openEventStore(dataDir: string) {
        AND (scope_id = ?2 OR (?3 = 0 AND scope_id NOT IN
          (SELECT s.id FROM scopes s JOIN rooms r ON r.id = s.room_id WHERE r.hidden = 1)))`,
   );
-  // A human's message is never served by a nudge's restricted turn.
+  // A human's message is never served by a nudge's or prep's restricted turn.
   const retireNudgeWake = db.prepare(
-    `UPDATE wakes SET status = 'done'
-     WHERE scope_id = ? AND status = 'pending' AND idempotency_key LIKE 'message:nudge:%'`,
+    `UPDATE wakes SET status = 'done' WHERE scope_id = ? AND status = 'pending'
+       AND (idempotency_key LIKE 'message:nudge:%' OR idempotency_key LIKE 'message:prep:%')`,
   );
   const selectQueuedNudgeRuns = db.prepare(
     `SELECT r.id FROM runs r JOIN wakes w ON w.id = r.wake_id
-     WHERE r.scope_id = ? AND r.status = 'Queued' AND w.idempotency_key LIKE 'message:nudge:%'`,
+     WHERE r.scope_id = ? AND r.status = 'Queued'
+       AND (w.idempotency_key LIKE 'message:nudge:%' OR w.idempotency_key LIKE 'message:prep:%')`,
   );
   const cancelWakesByKey = db.prepare(
     "UPDATE wakes SET status = 'done' WHERE status = 'pending' AND idempotency_key LIKE ? || '%'",
@@ -2074,7 +2075,7 @@ export function openEventStore(dataDir: string) {
   const setSetupFailures = db.prepare("UPDATE routines SET setup_failures = ? WHERE id = ?");
   const markRoutineAttempt = db.prepare("UPDATE routines SET last_attempt_at = ? WHERE id = ?");
   const selectLastHumanMessage = db.prepare(
-    "SELECT MAX(created_at) AS at FROM messages WHERE author = 'human' AND id NOT LIKE 'nudge:%'",
+    "SELECT MAX(created_at) AS at FROM messages WHERE author = 'human' AND id NOT LIKE 'nudge:%' AND id NOT LIKE 'prep:%'",
   );
   const selectStaleTasks = db.prepare(
     `SELECT id, goal, status, COALESCE(progress_at, created_at) AS lastProgress FROM tasks t
@@ -2479,7 +2480,7 @@ export function openEventStore(dataDir: string) {
       notBefore,
       new Date().toISOString(),
     );
-    if (changes > 0 && !key.startsWith("message:nudge:")) {
+    if (changes > 0 && !/^message:(?:nudge|prep):/.test(key)) {
       retireNudge(scope.id);
     }
   }
@@ -2701,7 +2702,7 @@ export function openEventStore(dataDir: string) {
       // notice is no sign the owner is back, and it waits out the no-progress backoff.
       addMessage(message, mentions);
       attachmentStore.claim(message.id, room.id, attachmentIds);
-      const nudge = input.id.startsWith("nudge:");
+      const nudge = /^(?:nudge|prep):/.test(input.id);
       if (source !== "wait" && !nudge) {
         resumeRoutines();
       }
@@ -3930,6 +3931,28 @@ export function openEventStore(dataDir: string) {
       }
     },
 
+    // Each participant that runs unattended gets one prep turn in its DM, by message id.
+    fireMeetingPrep: (now: string, runsItself: (botId: string) => boolean) => {
+      for (const { id, scheduledAt, prepMinutes } of meetings.prepTimes()) {
+        if (Date.parse(scheduledAt) - prepMinutes * 60_000 > Date.parse(now)) {
+          continue;
+        }
+        try {
+          transaction(() => {
+            for (const { botId, body } of meetings.claimPrep(id, now)) {
+              const bot = getBot(botId);
+              if (bot && runsItself(botId)) {
+                const prep = { id: `prep:${id}:${botId}`, roomId: bot.roomId, body };
+                postMessage({ ...prep, attended: false }, "routine");
+              }
+            }
+          });
+        } catch (error) {
+          console.error(`beebotd: prep for meeting ${id} failed`, error);
+        }
+      }
+    },
+
     // Only a person's click reaches this. `attended` can't stand in for one: it says a client is
     // connected, not that anybody decided anything.
     startFiring: (id: string, attended: boolean) => startFiring(id, attended, false),
@@ -3996,10 +4019,16 @@ export function openEventStore(dataDir: string) {
           return endsAt === null ? [] : [Date.parse(endsAt), Date.parse(endsAt) + hardStopMs];
         },
       );
+      const prepTimes = meetings
+        .prepTimes()
+        .map(({ scheduledAt, prepMinutes }) => Date.parse(scheduledAt) - prepMinutes * 60_000);
       const stored = LastActivity.parse(selectNextDue.get(now)).at;
-      const times = [...routines, ...meetingTimes, ...(stored ? [Date.parse(stored)] : [])].filter(
-        (time) => time > after,
-      );
+      const times = [
+        ...routines,
+        ...meetingTimes,
+        ...prepTimes,
+        ...(stored ? [Date.parse(stored)] : []),
+      ].filter((time) => time > after);
       return times.length > 0 ? new Date(Math.min(...times)).toISOString() : null;
     },
     queuedRuns: () => z.array(QueuedRun).parse(selectQueuedRuns.all()),
@@ -4297,6 +4326,11 @@ export function openEventStore(dataDir: string) {
           }
           advanceAck.run(run.inputHighSeq, run.scopeId);
           advanceDelivered.run(run.inputHighSeq, run.scopeId);
+          const wake = RunWake.safeParse(selectRunWake.get(run.id)).data;
+          const prep = /^message:prep:([^:]+):/.exec(wake?.key ?? "");
+          if (replied && prep?.[1] && !isNoResponse(body)) {
+            meetings.addPrepNote(prep[1], run.botId, body, isTainted(run.id));
+          }
         }
         recordRun(run);
         endAttempt(run, finished, now);

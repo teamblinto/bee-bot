@@ -1239,3 +1239,54 @@ describe("closing", () => {
     },
   );
 });
+
+describe("meeting prep", () => {
+  function prepped() {
+    const team = product();
+    store.policy.setBotManifest(team.ava.id, [teamManageGrant]);
+    say(team.ava.roomId, "Set up a meeting");
+    const run = start(team.ava.id);
+    expect(call(run, "schedule_meeting", { ...sprint, prep_minutes: 4 })).toMatchObject({
+      reason: "invalid_arguments for schedule_meeting",
+    });
+    const res = call(run, "schedule_meeting", { ...sprint, in_minutes: 9, prep_minutes: 10 });
+    finish(run.id);
+    const meeting = store.meetings.get(res.meeting_id ?? "") ?? expect.fail("no meeting");
+    return { ...team, meeting };
+  }
+  const prepIds = () =>
+    store
+      .state()
+      .messages.filter(({ id }) => id.startsWith("prep:"))
+      .map(({ id }) => id);
+
+  it("sends prep before the meeting and records the notes", () => {
+    const { bo, cy, dee, meeting } = prepped();
+    const prepAt = new Date(Date.parse(meeting.scheduledAt) - 10 * 60_000).toISOString();
+    expect(store.nextDueAt(new Date(Date.parse(prepAt) - 60_000).toISOString())).toBe(prepAt);
+    const now = new Date().toISOString();
+    store.fireMeetingPrep(now, (botId) => botId !== dee.id);
+    store.fireMeetingPrep(now, () => true);
+    expect(prepIds()).toEqual([`prep:${meeting.id}:${bo.id}`, `prep:${meeting.id}:${cy.id}`]);
+    expect(store.nextDueAt(new Date(Date.parse(prepAt) - 60_000).toISOString())).not.toBe(prepAt);
+    const boRun = start(bo.id);
+    expect(boRun.prompt).toContain('[Meeting prep] "Sprint"');
+    finish(boRun.id, "Shipped checkout");
+    finish(start(cy.id).id, "NO_RESPONSE");
+    expect(store.meetings.get(meeting.id)?.records).toMatchObject([
+      { kind: "note", itemId: null, ownerBotId: bo.id, text: "Shipped checkout" },
+    ]);
+  });
+
+  it("gives a human message in the DM a normal turn instead of the pending prep", () => {
+    const { bo, meeting } = prepped();
+    store.fireMeetingPrep(new Date().toISOString(), () => true);
+    const id = crypto.randomUUID();
+    store.sendMessage({ id, roomId: bo.roomId, body: "status?", attended: true });
+    const run = start(bo.id);
+    expect(store.runWake(run.id)?.key).toBe(`message:${id}`);
+    expect(run.prompt).toContain("status?");
+    finish(run.id, "Working on checkout");
+    expect(store.meetings.get(meeting.id)?.records).toEqual([]);
+  });
+});

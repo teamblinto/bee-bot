@@ -340,8 +340,16 @@ export function openMeetings(
   const insertMeeting = db.prepare(
     `INSERT INTO meetings (id, room_id, facilitator_bot_id, title, scheduled_at, timebox_min,
        status, participants_json, agenda_json, max_rounds_per_item, created_by_run_id,
-       created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, ?)`,
+       prep_minutes, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const selectPrepPending = db.prepare(
+    `SELECT id, prep_minutes AS prepMinutes, scheduled_at AS scheduledAt FROM meetings
+     WHERE status = 'scheduled' AND prep_minutes IS NOT NULL AND prep_sent_at IS NULL`,
+  );
+  const claimPrep = db.prepare(
+    `UPDATE meetings SET prep_sent_at = ? WHERE id = ? AND status = 'scheduled'
+       AND prep_minutes IS NOT NULL AND prep_sent_at IS NULL RETURNING id`,
   );
   const selectBotName = db.prepare("SELECT name FROM bots WHERE id = ?");
   const selectRoomName = db.prepare("SELECT name FROM rooms WHERE id = ?");
@@ -1145,6 +1153,7 @@ export function openMeetings(
       maxRoundsPerItem: number;
       createdByRunId: string;
       chain: ChainPoint;
+      prepMinutes?: number | null;
     }): Meeting | { refused: MeetingRefusal } =>
       transaction(() => {
         const now = new Date().toISOString();
@@ -1177,6 +1186,7 @@ export function openMeetings(
           JSON.stringify(agenda),
           input.maxRoundsPerItem,
           input.createdByRunId,
+          input.prepMinutes ?? null,
           now,
           now,
         );
@@ -1199,5 +1209,42 @@ export function openMeetings(
         }
         return meeting;
       }),
+    prepTimes: () => PrepTimes.parse(selectPrepPending.all()),
+    // Marks the prep sent and returns each participant's prep frame, once per meeting.
+    claimPrep: (meetingId: string, now: string) => {
+      const meeting = get(meetingId);
+      if (!meeting || !claimPrep.get(now, meetingId)) {
+        return [];
+      }
+      const roomName = Named.parse(selectRoomName.get(meeting.roomId)).name;
+      const agenda = meeting.agenda.map((item) => `${item.id}. ${item.title}`).join(" ");
+      const body =
+        `[Meeting prep] "${meeting.title}" starts at ${meeting.scheduledAt} in ${roomName}. ` +
+        `Agenda: ${agenda} Prepare your update: memory_search your recent work. Reply with your ` +
+        "notes in a few lines; they go into the meeting record. If you have nothing to add, " +
+        "reply with exactly NO_RESPONSE.";
+      return meeting.participants.map((botId) => ({ botId, body }));
+    },
+    // A prep reply is best effort, so a meeting that has ended or is full drops it.
+    addPrepNote: (meetingId: string, botId: string, text: string, tainted: boolean) => {
+      const meeting = get(meetingId);
+      if (
+        !meeting ||
+        !["scheduled", "open", "running"].includes(meeting.status) ||
+        meeting.records.length >= maxRecords
+      ) {
+        return;
+      }
+      addRecord(meeting, botId, tainted, {
+        kind: "note",
+        itemId: null,
+        ownerBotId: botId,
+        text: text.slice(0, 1000),
+      });
+    },
   };
 }
+
+const PrepTimes = z.array(
+  z.object({ id: z.string(), prepMinutes: z.number(), scheduledAt: z.string() }),
+);

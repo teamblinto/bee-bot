@@ -37,6 +37,12 @@ const scheduleTool = {
       in_minutes: { type: "integer", minimum: 0, maximum: maxDaysAhead * 24 * 60 },
       timebox_minutes: { type: "integer", minimum: 5, maximum: 180 },
       max_rounds_per_item: { type: "integer", minimum: 1, maximum: 4 },
+      prep_minutes: {
+        type: "integer",
+        minimum: 5,
+        maximum: 120,
+        description: "Give each participant a prep turn this many minutes before the start",
+      },
     },
     ["title", "agenda", "participants"],
   ),
@@ -128,6 +134,7 @@ const Schedule = z
       .optional(),
     timebox_minutes: z.number().int().min(5).max(180).default(30),
     max_rounds_per_item: z.number().int().min(1).max(4).default(2),
+    prep_minutes: z.number().int().min(5).max(120).optional(),
   })
   .refine(({ at, in_minutes }) => (at === undefined) !== (in_minutes === undefined));
 
@@ -235,6 +242,7 @@ function schedule(store: EventStore, grant: Grant, args: unknown) {
     maxRoundsPerItem: data.max_rounds_per_item,
     createdByRunId: grant.runId,
     chain: { chainId: grant.chainId, hop: grant.hop, depth: grant.depth },
+    prepMinutes: data.prep_minutes ?? null,
   });
   if ("refused" in meeting) {
     return refused(meeting.refused);
