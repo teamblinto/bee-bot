@@ -13,7 +13,7 @@ import {
   createFakeBoxRuntime,
 } from "./boxRuntime.ts";
 import { readyBoxRuntime } from "./boxHost.ts";
-import { boxTurnArgs, createBoxEngineProbe, createClaudeRunTurn } from "./claude.ts";
+import { beeTools, boxTurnArgs, createBoxEngineProbe, createClaudeRunTurn } from "./claude.ts";
 import { createCodexRunTurn } from "./codex.ts";
 import type { BotLaunch, RunTurn } from "./engine.ts";
 
@@ -224,49 +224,7 @@ describe("Claude in a box", () => {
       "Glob",
       "Grep",
       "Bash",
-      ...[
-        "memory_search",
-        "memory_get",
-        "memory_propose",
-        "memory_forget",
-        "send_message",
-        "notify",
-        "delegate",
-        "handoff",
-        "read_bot_activity",
-        "ask_user",
-        "create_routine",
-        "create_goal",
-        "update_goal",
-        "run_fork",
-        "schedule_wakeup",
-        "wait_until",
-        "report_progress",
-        "share_file",
-        "follow_up",
-        "task_status",
-        "browser_navigate",
-        "browser_snapshot",
-        "browser_click",
-        "browser_type",
-        "browser_back",
-        "request_takeover",
-        "computer_screenshot",
-        "computer_click",
-        "computer_type",
-        "computer_key",
-        "computer_scroll",
-        "computer_drag",
-        "computer_windows",
-        "computer_open",
-        "computer_look",
-        "computer_desktop",
-        "computer_window_click",
-        "computer_window_type",
-        "computer_window_key",
-        "computer_window_scroll",
-        "computer_window_drag",
-      ].map((name) => `mcp__bee__${name}`),
+      ...beeTools,
     ]);
     expect(args).not.toContain("--permission-prompt-tool");
     expect(JSON.parse(flag("--settings") ?? "")).toMatchObject({

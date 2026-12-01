@@ -43,7 +43,7 @@ const invalidRequestCode = -32_600;
 
 const tokenVariable = "BEE_MCP_TOKEN";
 // Exact names, so `approve` stays off the model's tool list. A new one must be added on purpose.
-const beeTools = [
+export const beeTools = [
   "memory_search",
   "memory_get",
   "memory_propose",
@@ -64,6 +64,21 @@ const beeTools = [
   "share_file",
   "follow_up",
   "task_status",
+  "create_bot",
+  "update_bot",
+  "archive_bot",
+  "create_room",
+  "invite_to_room",
+  "schedule_meeting",
+  "start_item",
+  "next_round",
+  "ask_participant",
+  "record",
+  "close_item",
+  "defer_item",
+  "close_meeting",
+  "propose",
+  "position",
 ];
 
 // Measured on 0.167.0. A CLI that rejects one fails to start, which pauses the bot as `cli_failed`
