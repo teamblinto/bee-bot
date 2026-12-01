@@ -1155,6 +1155,7 @@ const FoundMessage = ChatMessage.pick({ author: true, body: true, createdAt: tru
 const RowId = z.object({ rowid: z.number() });
 const Tainted = z.object({ tainted: z.number().transform(Boolean) });
 const Attended = z.object({ attended: z.number().transform(Boolean) });
+const PendingWake = IdRow.extend({ notBefore: z.string().nullable() });
 const HeldWake = Attended.extend({
   source: WakeSource,
   chainId: z.string().nullable(),
@@ -1722,7 +1723,8 @@ export function openEventStore(dataDir: string) {
      WHERE id = ?5 AND task_id IS NULL AND ?1 IS NOT NULL`,
   );
   const selectPendingWake = db.prepare(
-    "SELECT id FROM wakes WHERE scope_id = ? AND attended = ? AND status = 'pending'",
+    `SELECT id, not_before AS notBefore FROM wakes
+     WHERE scope_id = ? AND attended = ? AND status = 'pending'`,
   );
   const selectDueWakes = db.prepare(
     `SELECT ${wakeColumns} FROM wakes
@@ -2617,12 +2619,15 @@ export function openEventStore(dataDir: string) {
       }
       const row = selectScopeForBot.get(roomId, botId);
       const scope = row ? Scope.parse(row) : undefined;
-      const pending = scope && selectPendingWake.get(scope.id, attended ? 1 : 0);
-      if (scope && !pending) {
+      const found = scope && selectPendingWake.get(scope.id, attended ? 1 : 0);
+      const pending = found ? PendingWake.parse(found) : undefined;
+      // A gate may drop or redirect a held wake, so a bot's mention gets a wake of its own. That
+      // wake still waits out the no-progress backoff.
+      if (scope && (!pending || (source === "mention" && pending.notBefore !== null))) {
         addWake(scope, `${key}:${botId}`, attended, source, chain, null, notBefore);
       } else if (pending && source !== "mention") {
         // A human's message joins the held wake, and their input never waits.
-        releaseWake.run(IdRow.parse(pending).id);
+        releaseWake.run(pending.id);
       }
     }
   }

@@ -39,13 +39,13 @@ afterEach(async () => {
 });
 
 async function boot(quick: Quick | undefined, gateTimeoutsMs?: { router?: number }) {
-  const turns: Array<{ botId: string; prompt: string; finish: () => void }> = [];
+  const turns: Array<{ botId: string; prompt: string; finish: (text?: string) => void }> = [];
   const runTurn: RunTurn = ({ prompt, launch, signal }) =>
     new Promise((resolve) => {
       turns.push({
         botId: launch.botId,
         prompt,
-        finish: () => resolve({ kind: "completed", text: "NO_RESPONSE" }),
+        finish: (text = "NO_RESPONSE") => resolve({ kind: "completed", text }),
       });
       signal.addEventListener("abort", () => resolve({ kind: "failed" }));
     });
@@ -159,6 +159,18 @@ describe("auto responder mode", () => {
     expect(turnsFor(ava)[0]?.prompt).toContain("second");
     turnsFor(ava)[0]?.finish();
     await vi.waitFor(() => expect(turnsFor(bo)).toHaveLength(1), { timeout: 3000 });
+  });
+
+  it("a teammate's mention of the fallback during the hold is still answered", async () => {
+    const { ava, bo, send, turnsFor } = await boot(replying('{"bot":"Bo","confidence":0.9}', 800));
+    await send("@Bo ping");
+    await vi.waitFor(() => expect(turnsFor(bo)).toHaveLength(1), { timeout: 3000 });
+    await send("anyone?");
+    turnsFor(bo)[0]?.finish("@Ava check X");
+    await vi.waitFor(() => expect(turnsFor(ava)).toHaveLength(1), { timeout: 3000 });
+    expect(turnsFor(ava)[0]?.prompt).toContain("check X");
+    turnsFor(ava)[0]?.finish();
+    await vi.waitFor(() => expect(turnsFor(bo)).toHaveLength(2), { timeout: 3000 });
   });
 
   it("refuses auto in a room with neither a lead nor a default", async () => {
@@ -354,6 +366,30 @@ describe("ack filter", () => {
     finish(goal.store, check.id, "Asked Hal.");
     finish(goal.store, start(goal.store, hal.id).id, "Done.");
     wokeAtOnce(goal.store, gus.id);
+  });
+
+  it("a teammate's mention during the hold still gets its turn", async () => {
+    const { store } = open(replying('{"ack":true,"confidence":0.95}', 50));
+    const ava = store.createBot({ name: "Ava", personality: "", engineAccountId: "fake" });
+    const bo = store.createBot({ name: "Bo", personality: "", engineAccountId: "fake" });
+    const room = store.rooms.createGroupRoom({ name: "Team", memberIds: [ava.id, bo.id] });
+    const say = (body: string) =>
+      store.sendMessage({
+        id: NodeCrypto.randomUUID(),
+        roomId: room?.id ?? "",
+        body,
+        attended: true,
+      });
+    say("@Ava go");
+    const run = start(store, ava.id);
+    const taskId = String(call(store, run, "delegate", { to: "Bo", goal: "Ship it." }).task_id);
+    finish(store, run.id, "Asked Bo.");
+    finish(store, start(store, bo.id).id, "Done.");
+    expect(store.isWakeHeld(`result:${taskId}`)).toBe(true);
+    say("@Bo ping");
+    finish(store, start(store, bo.id).id, "@Ava check X");
+    await vi.waitFor(() => expect(store.isWakeHeld(`result:${taskId}`)).toBe(false));
+    expect(start(store, ava.id).prompt).toContain("check X");
   });
 
   it("a held wake fires after a restart without a verdict", () => {
