@@ -232,11 +232,31 @@ const turnTools: Record<"nudge" | "prep", ReadonlySet<string>> = {
   prep: new Set(["memory_search", "memory_get", "task_status"]),
 };
 
+// A fork does focused work only: no nested fork, team change or meeting.
+const forkRefuses: ReadonlySet<string> = new Set([
+  "run_fork",
+  "create_bot",
+  "update_bot",
+  "archive_bot",
+  "create_room",
+  "invite_to_room",
+  "schedule_meeting",
+  "start_item",
+  "next_round",
+  "ask_participant",
+  "record",
+  "close_item",
+  "defer_item",
+  "close_meeting",
+  "propose",
+  "position",
+]);
+
 export function turnAllows(kind: TurnKind, tool: string) {
   if (kind === "normal") {
     return true;
   }
-  return kind === "fork" ? tool !== "run_fork" : turnTools[kind].has(tool);
+  return kind === "fork" ? !forkRefuses.has(tool) : turnTools[kind].has(tool);
 }
 
 // Default deny: a tool missing from the table is refused. A connector's tool brings its own rule.

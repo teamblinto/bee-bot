@@ -134,6 +134,13 @@ describe("turn scope", () => {
     expect(store.policy.check(run, "delegate", {}).kind).toBe("allow");
   });
 
+  it("a fork turn may not use the team or meeting tools", () => {
+    const run = keyRun(`task:fork:${crypto.randomUUID()}`);
+    for (const { name } of [...teamTools, ...meetingTools]) {
+      expect(store.policy.check(run, name, {})).toEqual(turnScope);
+    }
+  });
+
   it("every bot tool has a rule, since the broker refuses unlisted tools", () => {
     expect(botTools.map(({ name }) => name).filter((name) => !ruleFor(name))).toEqual([]);
   });
