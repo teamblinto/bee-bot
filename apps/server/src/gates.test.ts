@@ -3,15 +3,23 @@ import { once } from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { type Bot, type Command, protocolVersion, type Room } from "@beebot/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { WebSocket } from "ws";
 
+import { callBotTool } from "./botTools.ts";
 import type { Quick, RunTurn } from "./engine.ts";
-import { parseRouterReply } from "./gates.ts";
+import {
+  ackMaxChars,
+  ackTimeoutMs,
+  createGates,
+  parseAckReply,
+  parseRouterReply,
+} from "./gates.ts";
 import { startServer } from "./server.ts";
-import { openEventStore } from "./store.ts";
+import { type EventStore, openEventStore } from "./store.ts";
 
 const token = "t".repeat(43);
 const auth = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
@@ -169,5 +177,200 @@ describe("auto responder mode", () => {
       botId: "a",
       confidence: 0.9,
     });
+  });
+});
+
+describe("ack filter", () => {
+  const open = (
+    quick: Quick | undefined,
+    dir = NodeFS.mkdtempSync(NodePath.join(dataDir, "a-")),
+  ) => {
+    const store = openEventStore(dir);
+    const gates = createGates({ store, quick, onSettled: () => {}, timeoutsMs: { ack: 200 } });
+    let live = true;
+    const close = () => {
+      if (live) {
+        live = false;
+        gates.close();
+        store.close();
+      }
+    };
+    cleanups.push(close);
+    return { store, dir, close };
+  };
+
+  const start = (store: EventStore, botId: string) => {
+    const now = new Date().toISOString();
+    const wake = store.dueWakes(now).find((due) => due.botId === botId);
+    if (wake) {
+      store.queueRun(wake);
+    }
+    const queued = store.queuedRuns().find((run) => run.botId === botId);
+    const claimed = queued && store.claimRun(queued.id, "boot", now);
+    if (!claimed) {
+      throw new Error(`no run for ${botId}`);
+    }
+    return claimed;
+  };
+  const finish = (store: EventStore, runId: string, reply: string) =>
+    store.finishRun(runId, "boot", { status: "Completed", reason: null, reply, tools: [] });
+  const call = (
+    store: EventStore,
+    run: { id: string; launch: { botId: string } },
+    name: string,
+    args: unknown,
+  ) =>
+    JSON.parse(callBotTool(store, { id: run.id, botId: run.launch.botId }, name, args)) as Record<
+      string,
+      unknown
+    >;
+  const due = (store: EventStore, botId: string, at = new Date()) =>
+    store.dueWakes(at.toISOString()).filter((wake) => wake.botId === botId);
+
+  // Ava asks Bo for something and Bo answers with `reply`.
+  function exchange(
+    store: EventStore,
+    reply: string,
+    extra?: (run: ReturnType<typeof start>, taskId: string) => void,
+  ) {
+    const ava = store.createBot({ name: "Ava", personality: "", engineAccountId: "fake" });
+    const bo = store.createBot({ name: "Bo", personality: "", engineAccountId: "fake" });
+    store.rooms.createGroupRoom({ name: "Team", memberIds: [ava.id, bo.id] });
+    store.sendMessage({
+      id: NodeCrypto.randomUUID(),
+      roomId: ava.roomId,
+      body: "go",
+      attended: true,
+    });
+    const run = start(store, ava.id);
+    const delegated = call(store, run, "delegate", { to: "Bo", goal: "Ship the deploy." });
+    expect(delegated).toMatchObject({ status: "delegated" });
+    const taskId = String(delegated.task_id);
+    extra?.(run, taskId);
+    finish(store, run.id, "Asked Bo.");
+    finish(store, start(store, bo.id).id, reply);
+    return { ava, bo, taskId };
+  }
+
+  it("doesn't wake the requester for a bare acknowledgment", async () => {
+    const { store } = open(replying('{"ack":true,"confidence":0.95}'));
+    const { ava, taskId } = exchange(store, "Done.");
+    const task = store.tasks.getTask(taskId);
+    expect(task?.status).toBe("done");
+    expect(store.getMessage(task?.resultMessageId ?? "")?.body).toBe("Done.");
+    await vi.waitFor(() => expect(store.isWakeHeld(`result:${taskId}`)).toBe(false));
+    expect(due(store, ava.id, new Date(Date.now() + 2 * ackTimeoutMs))).toEqual([]);
+    expect(store.tasks.getTask(taskId)?.status).toBe("done");
+  });
+
+  it("wakes on doubt", async () => {
+    const never: Quick = () => new Promise(() => {});
+    for (const quick of [
+      replying('{"ack":true,"confidence":0.7}'),
+      replying('{"ack":false,"confidence":0.99}'),
+      replying("garbage"),
+      never,
+      undefined,
+    ]) {
+      const { store } = open(quick);
+      const { ava, taskId } = exchange(store, "Done.");
+      expect(store.isWakeHeld(`result:${taskId}`)).toBe(true);
+      await vi.waitFor(() => expect(due(store, ava.id)).toHaveLength(1), { timeout: 2000 });
+    }
+  });
+
+  it("never holds a result someone upstream waits on, or one that isn't short and sole", () => {
+    const ack = replying('{"ack":true,"confidence":0.95}');
+    const sql = (dir: string, text: string, ...values: string[]) => {
+      const db = new DatabaseSync(NodePath.join(dir, "beebot.db"));
+      try {
+        db.prepare(text).run(...values);
+      } finally {
+        db.close();
+      }
+    };
+    const wokeAtOnce = (store: EventStore, botId: string) =>
+      expect(due(store, botId)).toHaveLength(1);
+
+    const long = open(ack).store;
+    wokeAtOnce(long, exchange(long, "x".repeat(ackMaxChars + 1)).ava.id);
+
+    const twice = open(ack).store;
+    const both = exchange(twice, "Done.", (run) =>
+      call(twice, run, "delegate", { to: "Bo", goal: "Check the logs." }),
+    );
+    expect(due(twice, both.ava.id)).toEqual([]);
+    finish(twice, start(twice, both.bo.id).id, "Done.");
+    wokeAtOnce(twice, both.ava.id);
+
+    const handedBack = open(ack);
+    const approval = { tool: "Bash", args: "ls", reason: "approval", continuationId: "c" };
+    const asked = exchange(handedBack.store, "Done.", (_run, taskId) =>
+      sql(
+        handedBack.dir,
+        "UPDATE tasks SET outcome_json = json_object('needsApproval', json(?)) WHERE id = ?",
+        JSON.stringify(approval),
+        taskId,
+      ),
+    );
+    wokeAtOnce(handedBack.store, asked.ava.id);
+
+    const forked = open(ack).store;
+    const ada = forked.createBot({ name: "Ada", personality: "", engineAccountId: "fake" });
+    forked.sendMessage({
+      id: NodeCrypto.randomUUID(),
+      roomId: ada.roomId,
+      body: "go",
+      attended: true,
+    });
+    const main = start(forked, ada.id);
+    expect(call(forked, main, "run_fork", { goal: "a", done_when: "a is done" })).toMatchObject({
+      status: "forked",
+    });
+    finish(forked, main.id, "Forked.");
+    finish(forked, start(forked, ada.id).id, "Done.");
+    wokeAtOnce(forked, ada.id);
+
+    const goal = open(ack);
+    const gus = goal.store.createBot({ name: "Gus", personality: "", engineAccountId: "fake" });
+    const hal = goal.store.createBot({ name: "Hal", personality: "", engineAccountId: "fake" });
+    goal.store.rooms.createGroupRoom({ name: "Team", memberIds: [gus.id, hal.id] });
+    const { routine } = goal.store.createGoal({
+      botId: gus.id,
+      title: "Uptime",
+      successCriteria: "99.9%",
+      cron: "*/15 * * * *",
+      timezone: "UTC",
+      createdByRunId: null,
+      approved: true,
+    });
+    const past = new Date(Date.now() - 20 * 60_000).toISOString();
+    sql(goal.dir, "UPDATE routines SET next_fire_at = ? WHERE id = ?", past, routine.id);
+    goal.store.fireDueRoutines(new Date().toISOString(), () => true);
+    const check = start(goal.store, gus.id);
+    expect(call(goal.store, check, "delegate", { to: "Hal", goal: "Ping." })).toMatchObject({
+      status: "delegated",
+    });
+    finish(goal.store, check.id, "Asked Hal.");
+    finish(goal.store, start(goal.store, hal.id).id, "Done.");
+    wokeAtOnce(goal.store, gus.id);
+  });
+
+  it("a held wake fires after a restart without a verdict", () => {
+    const first = open(() => new Promise(() => {}));
+    const { ava, taskId } = exchange(first.store, "Done.");
+    expect(first.store.isWakeHeld(`result:${taskId}`)).toBe(true);
+    first.close();
+    const { store } = open(undefined, first.dir);
+    expect(due(store, ava.id)).toEqual([]);
+    expect(due(store, ava.id, new Date(Date.now() + ackTimeoutMs + 1000))).toHaveLength(1);
+  });
+
+  it("parseAckReply reads the first JSON object", () => {
+    expect(parseAckReply('Sure: {"ack":true,"confidence":0.9}')).toEqual({
+      ack: true,
+      confidence: 0.9,
+    });
+    expect(parseAckReply('{"ack":"yes","confidence":0.9}')).toBeUndefined();
   });
 });

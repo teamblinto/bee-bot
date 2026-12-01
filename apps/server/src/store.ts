@@ -3098,8 +3098,8 @@ export function openEventStore(dataDir: string) {
     });
   const tasks = openTasks(db, tx, {
     post: postAsBot,
-    wake: (scopeId, key, attended, chain) =>
-      addWake(getScope(scopeId), key, attended, "task", chain),
+    wake: (scopeId, key, attended, chain, notBefore) =>
+      addWake(getScope(scopeId), key, attended, "task", chain, null, notBefore ?? null),
     unanswered: (scopeId) => unackedInput(getScope(scopeId)).some(fromOwner),
     timer: (task, { scopeId, roomId }, { source, id, body }) => {
       const { chainId, hop, depth } = task;
@@ -3296,6 +3296,10 @@ export function openEventStore(dataDir: string) {
           setPause(botId, null);
         }
       }),
+    getMessage: (id: string) => {
+      const row = selectMessage.get(id);
+      return row ? MessageRow.parse(row) : undefined;
+    },
     isWakeHeld: (key: string) => selectHeldWake.get(key) !== undefined,
     releaseHeldWake: (key: string) => releaseHeld.run(key).changes > 0,
     dropHeldWake: (key: string) => dropHeld.run(key).changes > 0,

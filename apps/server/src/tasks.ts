@@ -4,6 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { NeedsApproval, type Run, Task, WakeSource } from "@beebot/contracts";
 import { z } from "zod";
 
+import { ackMaxChars, ackTimeoutMs } from "./gates.ts";
 import type { StoreTx } from "./store.ts";
 
 const Count = z.object({ count: z.number() });
@@ -93,7 +94,13 @@ export type ChainPoint = { chainId: string | null; hop: number; depth: number };
 // Store writes that can run inside a transaction the caller already holds.
 export type TaskDelivery = {
   post: (message: { id: string; roomId: string; botId: string; body: string } & ChainPoint) => void;
-  wake: (scopeId: string, key: string, attended: boolean, chain: ChainPoint) => void;
+  wake: (
+    scopeId: string,
+    key: string,
+    attended: boolean,
+    chain: ChainPoint,
+    notBefore?: string,
+  ) => void;
   unanswered: (scopeId: string) => boolean;
   timer: (task: Task, scope: { scopeId: string; roomId: string }, timer: Timer) => void;
 };
@@ -434,7 +441,17 @@ export function openTasks(db: DatabaseSync, { transaction, emit }: StoreTx, deli
         Count.parse(countSiblings.get(task.parentTaskId, requesterBotId, chainId, task.id)).count >
           0;
       const key = `${hadSiblings && !fork ? "children_completed" : "result"}:${task.id}`;
-      deliver.wake(scope.scopeId, key, attended, back);
+      // A short, sole result nobody upstream waits on waits for the ACK gate, or its hold to run out.
+      const ackable =
+        key.startsWith("result:") &&
+        status === "done" &&
+        !fork &&
+        !task.parentTaskId &&
+        !task.needsApproval &&
+        body.length <= ackMaxChars &&
+        Count.parse(countForRun.get(task.parentRunId)).count === 1;
+      const hold = ackable ? new Date(Date.now() + ackTimeoutMs).toISOString() : undefined;
+      deliver.wake(scope.scopeId, key, attended, back, hold);
     }
   }
 

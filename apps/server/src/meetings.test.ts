@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { callBotTool } from "./botTools.ts";
+import { ackTimeoutMs } from "./gates.ts";
 import { canTransition, matchOption, meetingFrame, renderMinutes, turnCap } from "./meetings.ts";
 import { callMeetingTool, meetingToolsFor } from "./meetingTools.ts";
 import { type EventStore, openEventStore } from "./store.ts";
@@ -799,7 +800,9 @@ describe("records and decisions", () => {
     finish(start(dee.id).id, "Mocked.");
     expect(messagesIn(room.id).at(-1)?.body).toBe("Mocked.");
     expect(store.tasks.getTask(task?.id ?? "")?.status).toBe("done");
-    expect(store.dueWakes(new Date().toISOString()).some((w) => w.botId === ava.id)).toBe(true);
+    expect(store.isWakeHeld(`result:${task?.id ?? ""}`)).toBe(true);
+    const afterAck = new Date(Date.now() + ackTimeoutMs).toISOString();
+    expect(store.dueWakes(afterAck).some((w) => w.botId === ava.id)).toBe(true);
   });
 
   it("carries a tainted facilitator's taint to the action task", () => {
