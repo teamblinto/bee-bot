@@ -1392,13 +1392,16 @@ export function openEventStore(dataDir: string) {
     const later = afterCommit;
     uncommitted = [];
     afterCommit = [];
-    for (const event of committed) {
-      for (const listener of listeners) {
-        listener(event);
+    try {
+      for (const event of committed) {
+        for (const listener of listeners) {
+          listener(event);
+        }
       }
-    }
-    for (const work of later) {
-      work();
+    } finally {
+      for (const work of later) {
+        work();
+      }
     }
     return result;
   }

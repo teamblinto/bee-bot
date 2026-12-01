@@ -1146,6 +1146,27 @@ describe("closing", () => {
     expect(teamProposals()).toEqual([]);
   });
 
+  it("proposes decisions even when an event listener throws during close", () => {
+    const { ava1 } = running();
+    call(ava1, "record", { kind: "decision", text: "Ship Friday" });
+    store.onEvent((event) => {
+      if (event.type === "meeting.changed" && event.meeting.status === "closed") {
+        throw new Error("listener broke");
+      }
+    });
+    expect(() => call(ava1, "close_meeting", {})).toThrow("listener broke");
+    expect(teamProposals()).toHaveLength(1);
+  });
+
+  it("proposes at most ten decisions per meeting", () => {
+    const { ava1 } = running();
+    for (let i = 0; i < 12; i++) {
+      call(ava1, "record", { kind: "decision", text: `Decision ${i}` });
+    }
+    call(ava1, "close_meeting", {});
+    expect(teamProposals()).toHaveLength(10);
+  });
+
   it("proposes no team memory when nothing was decided or assigned", () => {
     const { ava1 } = running();
     call(ava1, "record", { kind: "note", text: "Quiet week" });
