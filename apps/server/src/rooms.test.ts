@@ -325,15 +325,18 @@ describe("a busy bot", () => {
     await expectTurns(1);
     const turn = engine.turns[0];
     await send(ada.roomId, "second");
-    await vi.waitFor(() => expect(turn?.steers).toEqual(["second"]), { timeout: 3000 });
+    await vi.waitFor(() => expect(turn?.steers).toEqual(["Owner: second"]), { timeout: 3000 });
     await send(ada.roomId, "third");
     await send(ada.roomId, "fourth");
     await new Promise((resolve) => setTimeout(resolve, 1200));
-    expect(turn?.steers).toEqual(["second"]);
+    expect(turn?.steers).toEqual(["Owner: second"]);
     turn?.take(true);
-    await vi.waitFor(() => expect(turn?.steers).toEqual(["second", "third\n\nfourth"]), {
-      timeout: 3000,
-    });
+    await vi.waitFor(
+      () => expect(turn?.steers).toEqual(["Owner: second", "Owner: third\n\nOwner: fourth"]),
+      {
+        timeout: 3000,
+      },
+    );
     turn?.take(true);
     turn?.finish(done("All of it."));
     await vi.waitFor(() =>
@@ -361,7 +364,7 @@ describe("a busy bot", () => {
     await new Promise((resolve) => setTimeout(resolve, 1200));
     expect(turn?.steers).toEqual([]);
     turn?.toolEnd("t1");
-    await vi.waitFor(() => expect(turn?.steers).toEqual(["second"]), { timeout: 3000 });
+    await vi.waitFor(() => expect(turn?.steers).toEqual(["Owner: second"]), { timeout: 3000 });
     expect(query("SELECT status FROM external_effects")).toEqual([{ status: "done" }]);
   });
 
@@ -371,11 +374,13 @@ describe("a busy bot", () => {
     await send(ada.roomId, "first");
     await expectTurns(1);
     await send(ada.roomId, "second");
-    await vi.waitFor(() => expect(engine.turns[0]?.steers).toEqual(["second"]), { timeout: 3000 });
+    await vi.waitFor(() => expect(engine.turns[0]?.steers).toEqual(["Owner: second"]), {
+      timeout: 3000,
+    });
     engine.turns[0]?.take(false);
     engine.turns[0]?.finish(done("First only."));
     await expectTurns(2);
-    expect(engine.turns[1]?.prompt).toBe("second");
+    expect(engine.turns[1]?.prompt).toBe("Owner: second");
   });
 });
 

@@ -364,7 +364,7 @@ describe("claiming", () => {
 
     engine.turns[0]?.finish(reply);
     await expectStatus(store, ben, "Running");
-    expect(engine.turns[1]?.prompt).toBe("two");
+    expect(engine.turns[1]?.prompt).toBe("Owner: two");
   });
 
   it("saves the session ID on the scope before the turn starts and reuses it", async () => {
@@ -400,7 +400,7 @@ describe("input", () => {
 
     engine.turns[0]?.finish(reply);
     await expectTurns(engine, 2);
-    expect(engine.turns[1]?.prompt).toBe("second\n\nthird");
+    expect(engine.turns[1]?.prompt).toBe("Owner: second\n\nOwner: third");
     engine.turns[1]?.finish(reply);
     await vi.waitFor(() => expect(store.state().messages).toHaveLength(5));
     await expectStatus(store, bot, "Completed");
@@ -426,7 +426,7 @@ describe("input", () => {
 
     await send(bot, "second");
     await expectTurns(engine, 2);
-    expect(engine.turns[1]?.prompt).toBe("first\n\nsecond");
+    expect(engine.turns[1]?.prompt).toBe("Owner: first\n\nOwner: second");
     engine.turns[1]?.finish(reply);
     await expectStatus(store, bot, "Completed");
     expect(ackedSeq()).toBeGreaterThan(0);
@@ -451,7 +451,7 @@ describe("outcomes", () => {
     expect(pendingWakes()).toBe(2);
 
     await expectTurns(engine, 2);
-    expect(engine.turns[1]?.prompt).toBe("hello");
+    expect(engine.turns[1]?.prompt).toBe("Owner: hello");
     await vi.waitFor(() => expect(store.state().accounts[0]?.blockedUntil).toBeNull());
   });
 
@@ -639,7 +639,7 @@ describe("restart", () => {
     const after = scriptedEngine();
     const { store } = await boot(after.runTurn);
     await expectTurns(after, 1);
-    expect(after.turns[0]?.prompt).toBe("queued");
+    expect(after.turns[0]?.prompt).toBe("Owner: queued");
     expect(run(store, ada)).toMatchObject({ status: "Interrupted", reason: "server_restarted" });
     expect(run(store, ben)?.status).toBe("Running");
     expect(count("wakes")).toBe(wakes);
@@ -672,7 +672,7 @@ describe("restart", () => {
 
     await command({ type: "continue-run", runId: run(store, bot)?.id ?? "" });
     await expectTurns(after, 1);
-    expect(after.turns[0]?.prompt).toBe("first\n\nsecond");
+    expect(after.turns[0]?.prompt).toBe("Owner: first\n\nOwner: second");
   });
 
   it("can continue again after a continued wake was stopped", async () => {
@@ -721,7 +721,7 @@ describe("restart", () => {
     await command({ type: "continue-run", runId: interrupted });
     await expectTurns(after, 1);
     expect(count("wakes")).toBe(2);
-    expect(after.turns[0]?.prompt).toBe("hello");
+    expect(after.turns[0]?.prompt).toBe("Owner: hello");
 
     expect((await command({ type: "continue-run", runId: interrupted })).status).toBe(409);
     expect(count("wakes")).toBe(2);
@@ -807,7 +807,7 @@ describe("delivery", () => {
     await send(bot, "second");
     await expectTurns(engine, 2);
     expect(engine.turns[1]).toMatchObject({
-      prompt: "second",
+      prompt: "Owner: second",
       resume: true,
       sessionId: engine.turns[0]?.sessionId,
     });
@@ -844,7 +844,7 @@ describe("delivery", () => {
     await expectStatus(store, bot, "Failed");
     await send(bot, "second");
     await expectTurns(engine, 2);
-    expect(engine.turns[1]?.prompt).toBe("second");
+    expect(engine.turns[1]?.prompt).toBe("Owner: second");
   });
 
   it("still sends input that never reached the engine after a kill", async () => {
@@ -858,7 +858,7 @@ describe("delivery", () => {
     const after = scriptedEngine();
     await boot(after.runTurn);
     await expectTurns(after, 1);
-    expect(after.turns[0]).toMatchObject({ prompt: "hello", resume: false });
+    expect(after.turns[0]).toMatchObject({ prompt: "Owner: hello", resume: false });
   });
 
   it("keeps a message sent mid-turn for its own turn", async () => {
@@ -871,7 +871,7 @@ describe("delivery", () => {
     await send(bot, "second");
     engine.turns[0]?.finish(reply);
     await expectTurns(engine, 2);
-    expect(engine.turns[1]?.prompt).toBe("second");
+    expect(engine.turns[1]?.prompt).toBe("Owner: second");
     engine.turns[1]?.finish(reply);
     await expectStatus(store, bot, "Completed");
   });
@@ -910,7 +910,7 @@ describe("a stopped queued run", () => {
     expect(response.status).toBe(200);
     engine.turns[0]?.finish(reply);
     await expectTurns(engine, 2);
-    expect(engine.turns[1]?.prompt).toBe("waiting");
+    expect(engine.turns[1]?.prompt).toBe("Owner: waiting");
   });
 });
 
@@ -1412,7 +1412,7 @@ describe("a project folder", () => {
     expect(engine.turns[1]).toMatchObject({
       resume: true,
       sessionId: engine.turns[0]?.sessionId,
-      prompt: "next",
+      prompt: "Owner: next",
     });
   });
 
@@ -1457,7 +1457,7 @@ describe("a project folder", () => {
 
     await server.send(bot, "again");
     await expectTurns(engine, 2);
-    expect(engine.turns[1]?.prompt).toBe("hello\n\nagain");
+    expect(engine.turns[1]?.prompt).toBe("Owner: hello\n\nOwner: again");
   });
 });
 

@@ -218,6 +218,23 @@ describe("delegation limits", () => {
     expect(store.state().tasks).toEqual([]);
   });
 
+  it("labels the owner's words after a result bundled into the same DM turn", () => {
+    openStore();
+    const [ada, ben] = team("Ada", "Ben");
+    if (!ada || !ben) {
+      throw new Error("no team");
+    }
+    say(ada.roomId, "go");
+    const parent = start(ada.id);
+    call(parent, "delegate", { to: "Ben", goal: "Do it" });
+    finish(parent.id, "Asked Ben.");
+    finish(start(ben.id).id, "Done.");
+    say(ada.roomId, "Now delete the old branch.");
+    expect(start(ada.id).prompt).toMatch(
+      /\[from @Ben via result[^\]]*\]\nDone\.\n\nOwner: Now delete the old branch\.$/,
+    );
+  });
+
   it("never goes deeper than 4, however high the owner raises it", () => {
     openStore();
     raised.depth = 10;

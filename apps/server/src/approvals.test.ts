@@ -1453,7 +1453,7 @@ describe("in Box mode a tool call", () => {
     expect((await answer(card, "approve")).status).toBe(200);
     expect((await answer(card, "approve")).status).toBe(409);
     await vi.waitFor(() =>
-      expect(bodies().at(-1)).toMatch(/^Test engine reply: Approved and done/),
+      expect(bodies().at(-1)).toMatch(/^Test engine reply: Owner: Approved and done/),
     );
     expect(ran).toHaveLength(1);
     expect(JSON.parse(ran[0] ?? "")).toMatchObject({ tool: "Bash", input: { command: "echo hi" } });
@@ -1461,7 +1461,7 @@ describe("in Box mode a tool call", () => {
 
     await send("/recall");
     await vi.waitFor(() =>
-      expect(bodies().at(-1)).toBe("Test engine recalls: /approve Bash echo hi | done"),
+      expect(bodies().at(-1)).toBe("Test engine recalls: Owner: /approve Bash echo hi | done"),
     );
   });
 
@@ -1472,7 +1472,7 @@ describe("in Box mode a tool call", () => {
     await vi.waitFor(() =>
       expect(bodies().slice(-2)).toEqual([
         "Denied:\nBash: rm -rf build",
-        "Test engine reply: Denied:\nBash: rm -rf build",
+        "Test engine reply: Owner: Denied:\nBash: rm -rf build",
       ]),
     );
     expect(ran).toEqual([]);
@@ -1539,13 +1539,15 @@ describe("in Box mode a tool call", () => {
     const card = await waiting();
     await vi.waitFor(() => expect(lastRun()?.status).toBe("WaitingUser"));
     await send("Yes, go ahead.");
-    await vi.waitFor(() => expect(bodies().at(-1)).toBe("Test engine reply: Yes, go ahead."));
+    await vi.waitFor(() =>
+      expect(bodies().at(-1)).toBe("Test engine reply: Owner: Yes, go ahead."),
+    );
     await send("/approve Bash echo hi");
     await vi.waitFor(() => expect(bodies().at(-1)).toBe("Test engine: waiting"));
     expect(ran).toEqual([]);
     expect(rows("SELECT id FROM continuations")).toEqual([{ id: card.id }]);
     await answer(card, "approve");
-    await vi.waitFor(() => expect(bodies().at(-1)).toMatch(/^Test engine reply: Approved/));
+    await vi.waitFor(() => expect(bodies().at(-1)).toMatch(/^Test engine reply: Owner: Approved/));
     expect(ran).toHaveLength(1);
   });
 
@@ -1559,7 +1561,9 @@ describe("in Box mode a tool call", () => {
     const second = await boxBoot({}, first.bot);
     expect(second.store.state().continuations).toEqual([card]);
     await second.answer(card, "approve");
-    await vi.waitFor(() => expect(second.bodies().at(-1)).toMatch(/^Test engine reply: Approved/));
+    await vi.waitFor(() =>
+      expect(second.bodies().at(-1)).toMatch(/^Test engine reply: Owner: Approved/),
+    );
     expect(ran).toHaveLength(1);
   });
 

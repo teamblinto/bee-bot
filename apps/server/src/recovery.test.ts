@@ -471,7 +471,7 @@ describe("a crash", () => {
     process = boot(engine.runTurn);
     process.supervisor.pump();
     await expectTurns(engine, 1);
-    expect(engine.turns[0]?.prompt).toBe("hello");
+    expect(engine.turns[0]?.prompt).toBe("Owner: hello");
     await process.kill();
 
     engine = scriptedEngine();
@@ -559,7 +559,7 @@ describe("waiting states", () => {
 
     await expectTurns(engine, 2);
     expect(latestRun(store, bot)).toMatchObject({ id, status: "Running" });
-    expect(engine.turns[1]?.prompt).toBe("hello");
+    expect(engine.turns[1]?.prompt).toBe("Owner: hello");
     engine.turns[1]?.finish(reply);
     await expectStatus(store, bot, "Completed");
     expect(store.state().runs).toHaveLength(1);
@@ -586,7 +586,7 @@ describe("waiting states", () => {
     expect(supervisor.resumeFromUser(id, "main")).toBe("resumed");
     expect(supervisor.resumeFromUser(id, "main")).toBe("not_waiting");
     await expectTurns(engine, 3);
-    expect(engine.turns[2]).toMatchObject({ prompt: "main", resume: true });
+    expect(engine.turns[2]).toMatchObject({ prompt: "Owner: main", resume: true });
     expect(latestRun(store, ada)).toMatchObject({ id, status: "Running" });
     engine.turns[2]?.finish(reply);
     await expectStatus(store, ada, "Completed");
@@ -635,7 +635,7 @@ describe("waiting states", () => {
 
     send(ada, "main");
     await expectTurns(engine, 2);
-    expect(engine.turns[1]).toMatchObject({ prompt: "main", resume: true });
+    expect(engine.turns[1]).toMatchObject({ prompt: "Owner: main", resume: true });
     engine.turns[1]?.finish(reply);
     await expectStatus(store, ada, "Completed");
     await ticks(1);

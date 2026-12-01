@@ -2381,7 +2381,9 @@ export function openEventStore(dataDir: string) {
       return [
         mentionBlock(scope.botId, input),
         ...input.map(({ name, ...row }) =>
-          name === null ? withFiles(scope.botId, row) : inboundText({ ...row, botName: name }),
+          name === null
+            ? `Owner: ${withFiles(scope.botId, row)}`
+            : inboundText({ ...row, botName: name }),
         ),
       ]
         .filter(Boolean)
