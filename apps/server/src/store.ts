@@ -2036,8 +2036,8 @@ export function openEventStore(dataDir: string) {
   );
   const insertRoutine = db.prepare(
     `INSERT INTO routines (id, bot_id, name, prompt, cron, timezone, enabled, skip_if_later_mins,
-       next_fire_at, created_by_run_id, approved_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       next_fire_at, created_by_run_id, approved_at, created_at, meeting_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const insertWakeup = db.prepare(
     `INSERT INTO routines (id, bot_id, name, prompt, kind, fire_at, timezone, enabled,
@@ -3215,6 +3215,33 @@ export function openEventStore(dataDir: string) {
           bot.unattendedLane === "subscription",
       );
 
+  // A template firing books its meeting instead of waking the facilitator, so a busy bot is fine.
+  // Any refusal skips the slot: the template outlived its room or people, or the room is booked.
+  const scheduleFromTemplate = (routine: Routine, template: MeetingTemplate, firingId: string) => {
+    const now = new Date();
+    const present = rooms.namedMembers(template.roomId).map(({ id }) => id);
+    const meeting = [routine.botId, ...template.participants].every(
+      (botId) => present.includes(botId) && !isArchived(botId),
+    )
+      ? meetings.scheduleIn({
+          ...template,
+          facilitatorBotId: routine.botId,
+          scheduledAt: new Date(now.getTime() + (template.prepMinutes ?? 5) * 60_000).toISOString(),
+          createdByRunId: null,
+          chain: { chainId: null, hop: 0, depth: 0 },
+        })
+      : undefined;
+    if (!meeting || "refused" in meeting) {
+      endOpenFiring(routine.id, "skipped", "disabled");
+      return "skipped";
+    }
+    const started = RoutineFiring.parse(startAttempt.get(now.toISOString(), firingId, firingId));
+    emit({ type: "firing.changed", firing: started });
+    markRoutineAttempt.run(now.toISOString(), routine.id);
+    emit({ type: "routine.changed", routine: RoutineRow.parse(selectRoutine.get(routine.id)) });
+    return "started";
+  };
+
   // `automatic`: the routine runs on its own, so no person's click is needed.
   const startFiring = (id: string, attended: boolean, automatic: boolean) =>
     transaction(() => {
@@ -3249,6 +3276,9 @@ export function openEventStore(dataDir: string) {
       const held = taskId !== undefined && tasks.getTask(taskId)?.status === "waiting";
       if (!held && status === "paused") {
         return "bot_paused";
+      }
+      if (routine.meeting) {
+        return scheduleFromTemplate(routine, routine.meeting, id);
       }
       if (!held && selectActiveRun.get(botId)) {
         return "bot_busy";
@@ -3643,7 +3673,11 @@ export function openEventStore(dataDir: string) {
     getRoutine,
     createRoutine: (
       fields: RoutineFields &
-        Pick<Routine, "botId"> & { createdByRunId?: string; approvedAt?: string | null },
+        Pick<Routine, "botId"> & {
+          createdByRunId?: string;
+          approvedAt?: string | null;
+          meeting?: MeetingTemplate;
+        },
     ) =>
       transaction(() => {
         const now = new Date().toISOString();
@@ -3664,6 +3698,7 @@ export function openEventStore(dataDir: string) {
           createdByRunId,
           approvedAt,
           now,
+          fields.meeting ? JSON.stringify(fields.meeting) : null,
         );
         const routine = RoutineRow.parse(selectRoutine.get(id));
         emit({ type: "routine.changed", routine });
@@ -3761,6 +3796,7 @@ export function openEventStore(dataDir: string) {
           createdByRunId,
           approved ? now : null,
           now,
+          null,
         );
         linkRoutine.run(task.id, id);
         const routine = RoutineRow.parse(selectRoutine.get(id));

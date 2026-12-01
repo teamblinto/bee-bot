@@ -1298,3 +1298,70 @@ describe("meeting prep", () => {
     expect(store.meetings.get(meeting.id)?.records).toEqual([]);
   });
 });
+
+describe("recurring meetings", () => {
+  const weekly = {
+    ...sprint,
+    in_minutes: undefined,
+    repeat: { cron: "0 9 * * 1", timezone: "UTC" },
+  };
+
+  function repeating() {
+    const team = product();
+    store.policy.setBotManifest(team.ava.id, [teamManageGrant]);
+    say(team.ava.roomId, "Set up a weekly meeting");
+    const run = start(team.ava.id);
+    const bad = { ...weekly, repeat: { cron: "* * * * *", timezone: "UTC" } };
+    expect(call(run, "schedule_meeting", bad).reason).toBe("schedule_too_frequent");
+    const res = call(run, "schedule_meeting", weekly);
+    expect(res.status).toBe("repeating");
+    const routine = store.getRoutine(res.routine_id ?? "") ?? expect.fail("no routine");
+    return { ...team, run, routine };
+  }
+
+  const fire = (routineId: string, minutesAgo: number) => {
+    const slot = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    db.prepare("UPDATE routines SET next_fire_at = ? WHERE id = ?").run(slot, routineId);
+    store.fireDueRoutines(new Date().toISOString(), () => true);
+  };
+  const meetingRows = () => rows("SELECT status, scheduled_at AS at FROM meetings");
+  const firings = () => rows("SELECT status FROM routine_firings ORDER BY rowid");
+  const skipped = () => rows("SELECT reason FROM routine_firings WHERE status = 'skipped'");
+
+  it("a recurring meeting schedules one meeting per slot", () => {
+    const { routine } = repeating();
+    expect(routine.meeting).toMatchObject({ title: "Sprint", prepMinutes: null });
+    expect(routine.enabled).toBe(true);
+    expect(meetingRows()).toEqual([]);
+    const before = Date.now();
+    fire(routine.id, 20);
+    store.fireDueRoutines(new Date().toISOString(), () => true);
+    const booked = meetingRows();
+    expect(booked).toMatchObject([{ status: "scheduled" }]);
+    const at = Date.parse(z.string().parse(booked[0]?.at));
+    expect(at - before).toBeGreaterThanOrEqual(5 * 60_000);
+    expect(at - before).toBeLessThan(6 * 60_000);
+    expect(firings()).toEqual([{ status: "ran" }]);
+  });
+
+  it("skips a slot whose room is still booked or whose people are gone", () => {
+    const { bo, routine } = repeating();
+    fire(routine.id, 30);
+    fire(routine.id, 20);
+    expect(meetingRows()).toHaveLength(1);
+    const id = z.object({ id: z.string() }).parse(db.prepare("SELECT id FROM meetings").get()).id;
+    store.meetings.cancel(id);
+    store.archiveBot(bo.id);
+    fire(routine.id, 10);
+    expect(meetingRows()).toHaveLength(1);
+    expect(firings()).toEqual([{ status: "ran" }, { status: "skipped" }, { status: "skipped" }]);
+    expect(skipped()).toEqual([{ reason: "disabled" }, { reason: "disabled" }]);
+  });
+
+  it("stops once its routine is deleted", () => {
+    const { routine } = repeating();
+    store.deleteRoutine(routine.id);
+    store.fireDueRoutines(new Date(Date.now() + 8 * 86_400_000).toISOString(), () => true);
+    expect(meetingRows()).toEqual([]);
+  });
+});

@@ -707,6 +707,74 @@ export function openMeetings(
     return closed;
   };
 
+  // Inside the caller's transaction.
+  const scheduleIn = (input: {
+    facilitatorBotId: string;
+    roomId: string;
+    title: string;
+    participants: string[];
+    agenda: string[];
+    scheduledAt: string;
+    timeboxMin: number;
+    maxRoundsPerItem: number;
+    createdByRunId: string | null;
+    chain: ChainPoint;
+    prepMinutes?: number | null;
+  }): Meeting | { refused: MeetingRefusal } => {
+    const now = new Date().toISOString();
+    const { facilitatorBotId, roomId, title, participants, scheduledAt, chain } = input;
+    if (badTime(scheduledAt, now)) {
+      return { refused: "bad_time" };
+    }
+    if (liveIn(roomId)) {
+      return { refused: "room_busy" };
+    }
+    if (atLiveLimit(facilitatorBotId)) {
+      return { refused: "too_many" };
+    }
+    const agenda: AgendaItem[] = input.agenda.map((itemTitle, index) => ({
+      id: String(index + 1),
+      title: itemTitle,
+      ownerBotId: null,
+      status: "pending",
+      summary: null,
+    }));
+    const id = NodeCrypto.randomUUID();
+    insertMeeting.run(
+      id,
+      roomId,
+      facilitatorBotId,
+      title,
+      scheduledAt,
+      input.timeboxMin,
+      JSON.stringify(participants),
+      JSON.stringify(agenda),
+      input.maxRoundsPerItem,
+      input.createdByRunId,
+      input.prepMinutes ?? null,
+      now,
+      now,
+    );
+    const invitees = participants.map((botId) => Invitee.parse(selectInvitee.get(botId)));
+    const facilitator = nameOf(facilitatorBotId);
+    const body =
+      `Meeting "${title}" at ${scheduledAt}. Facilitator: ${facilitator}. ` +
+      `Participants: ${invitees.map(({ name }) => name).join(", ")}. ` +
+      `Agenda: ${agenda.map((item) => `${item.id}. ${item.title}`).join(" ")}`;
+    const roomName = Named.parse(selectRoomName.get(roomId)).name;
+    const from = { botId: facilitatorBotId, ...chain };
+    deliver.post({ ...from, id: `meeting:${NodeCrypto.randomUUID()}`, roomId, body });
+    for (const { dmRoomId } of invitees) {
+      const notice = `${body} in ${roomName}`;
+      deliver.post({ ...from, id: NodeCrypto.randomUUID(), roomId: dmRoomId, body: notice });
+    }
+    const meeting = changed(id);
+    if (!meeting) {
+      throw new Error(`meeting ${id} was not saved`);
+    }
+    return meeting;
+  };
+
   return {
     get,
     live: liveIn,
@@ -1142,73 +1210,8 @@ export function openMeetings(
       return row !== undefined && /meeting/i.test(row.body);
     },
 
-    schedule: (input: {
-      facilitatorBotId: string;
-      roomId: string;
-      title: string;
-      participants: string[];
-      agenda: string[];
-      scheduledAt: string;
-      timeboxMin: number;
-      maxRoundsPerItem: number;
-      createdByRunId: string;
-      chain: ChainPoint;
-      prepMinutes?: number | null;
-    }): Meeting | { refused: MeetingRefusal } =>
-      transaction(() => {
-        const now = new Date().toISOString();
-        const { facilitatorBotId, roomId, title, participants, scheduledAt, chain } = input;
-        if (badTime(scheduledAt, now)) {
-          return { refused: "bad_time" };
-        }
-        if (liveIn(roomId)) {
-          return { refused: "room_busy" };
-        }
-        if (atLiveLimit(facilitatorBotId)) {
-          return { refused: "too_many" };
-        }
-        const agenda: AgendaItem[] = input.agenda.map((itemTitle, index) => ({
-          id: String(index + 1),
-          title: itemTitle,
-          ownerBotId: null,
-          status: "pending",
-          summary: null,
-        }));
-        const id = NodeCrypto.randomUUID();
-        insertMeeting.run(
-          id,
-          roomId,
-          facilitatorBotId,
-          title,
-          scheduledAt,
-          input.timeboxMin,
-          JSON.stringify(participants),
-          JSON.stringify(agenda),
-          input.maxRoundsPerItem,
-          input.createdByRunId,
-          input.prepMinutes ?? null,
-          now,
-          now,
-        );
-        const invitees = participants.map((botId) => Invitee.parse(selectInvitee.get(botId)));
-        const facilitator = nameOf(facilitatorBotId);
-        const body =
-          `Meeting "${title}" at ${scheduledAt}. Facilitator: ${facilitator}. ` +
-          `Participants: ${invitees.map(({ name }) => name).join(", ")}. ` +
-          `Agenda: ${agenda.map((item) => `${item.id}. ${item.title}`).join(" ")}`;
-        const roomName = Named.parse(selectRoomName.get(roomId)).name;
-        const from = { botId: facilitatorBotId, ...chain };
-        deliver.post({ ...from, id: `meeting:${NodeCrypto.randomUUID()}`, roomId, body });
-        for (const { dmRoomId } of invitees) {
-          const notice = `${body} in ${roomName}`;
-          deliver.post({ ...from, id: NodeCrypto.randomUUID(), roomId: dmRoomId, body: notice });
-        }
-        const meeting = changed(id);
-        if (!meeting) {
-          throw new Error(`meeting ${id} was not saved`);
-        }
-        return meeting;
-      }),
+    schedule: (input: Parameters<typeof scheduleIn>[0]) => transaction(() => scheduleIn(input)),
+    scheduleIn,
     prepTimes: () => PrepTimes.parse(selectPrepPending.all()),
     // Marks the prep sent and returns each participant's prep frame, once per meeting.
     claimPrep: (meetingId: string, now: string) => {
