@@ -519,6 +519,33 @@ describe("room settings", () => {
     expect(engine.turns[0]?.botId).toBe(ada.id);
   });
 
+  for (const responderMode of ["lead", "auto"] as const) {
+    it(`${responderMode} mode: an archived lead hands the owner's message to the default`, async () => {
+      const { createBot, createRoom, command, send, turnsFor, expectTurns } = await boot();
+      const [ada, ben] = [await createBot("Ada"), await createBot("Ben")];
+      const room = await createRoom([ada, ben], ada);
+      await command({ type: "update-room", roomId: room.id, responderMode, leadBotId: ben.id });
+      await command({ type: "archive-bot", botId: ben.id });
+      expect((await send(room.id, "go")).status).toBe(200);
+      await expectTurns(1);
+      expect(turnsFor(ada)).toHaveLength(1);
+    });
+
+    it(`${responderMode} mode: an archived lead with no default still keeps the owner's message`, async () => {
+      const { createBot, createRoom, command, send, engine, roomMessages } = await boot();
+      const [ada, ben] = [await createBot("Ada"), await createBot("Ben")];
+      const room = await createRoom([ada, ben]);
+      await command({ type: "update-room", roomId: room.id, responderMode, leadBotId: ben.id });
+      await command({ type: "archive-bot", botId: ben.id });
+      expect((await send(room.id, "go")).status).toBe(200);
+      expect(roomMessages(room).map(({ body }) => body)).toEqual([
+        "go",
+        "Ben is archived, so it won't answer. Restore it to bring it back.",
+      ]);
+      expect(engine.turns).toHaveLength(0);
+    });
+  }
+
   it("puts the owner's bulletin at the top of a member's room prompt", async () => {
     const { createBot, createRoom, command, send, engine, expectTurns } = await boot();
     const ada = await createBot("Ada");

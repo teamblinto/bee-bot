@@ -2762,6 +2762,17 @@ export function openEventStore(dataDir: string) {
     return "sent";
   }
 
+  // An archived lead would only post its notice, so a live default answers instead. With no
+  // default the lead keeps the message, so the owner sees the notice rather than a refusal.
+  function skipsLead({ leadBotId, defaultBotId }: Room) {
+    return (
+      leadBotId !== null &&
+      isArchived(leadBotId) &&
+      defaultBotId !== null &&
+      !isArchived(defaultBotId)
+    );
+  }
+
   // While a meeting runs, the owner steers its facilitator and nobody else.
   function ownerAddresses(room: Room, body: string, replyToBotId: string | null, now: string) {
     const meeting = meetings.live(room.id);
@@ -2775,8 +2786,7 @@ export function openEventStore(dataDir: string) {
       replyToBotId,
       authorBotId: null,
       mode: room.responderMode,
-      // An archived lead would only post its notice, so the default answers instead.
-      leadBotId: room.leadBotId && !isArchived(room.leadBotId) ? room.leadBotId : null,
+      leadBotId: skipsLead(room) ? null : room.leadBotId,
     });
     if (routed.kind !== "wake") {
       return routed.kind === "ambiguous" ? "ambiguous_mention" : "no_bot_addressed";
@@ -3372,6 +3382,7 @@ export function openEventStore(dataDir: string) {
       return row ? MessageRow.parse(row) : undefined;
     },
     isWakeHeld: (key: string) => selectHeldWake.get(key) !== undefined,
+    skipsLead,
     releaseHeldWake: (key: string) => releaseHeld.run(key).changes > 0,
     dropHeldWake: (key: string) => transaction(() => dropOrReleaseHeld(key)),
     // An explicit mention may have released the held wake already: the pick is woken anyway. A

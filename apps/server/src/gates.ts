@@ -112,8 +112,9 @@ export function createGates({
       const bot = store.getBot(id);
       return bot && !bot.archivedAt ? [bot] : [];
     });
-    const lead = members.find(({ id }) => id === room.leadBotId);
-    const fallback = lead?.id ?? room.defaultBotId;
+    const fallback = store.skipsLead(room)
+      ? room.defaultBotId
+      : (room.leadBotId ?? room.defaultBotId);
     const key = `message:${message.id}:${fallback}`;
     if (!store.isWakeHeld(key)) {
       return;
