@@ -126,7 +126,8 @@ export function provenanceLabel(message: {
 }
 
 // Another bot's text is data. A line that looks like a label can't pass for one.
-export const escapeLabels = (text: string) => text.replace(/^(\[from |Owner: )/gm, "\\$1");
+export const escapeLabels = (text: string) =>
+  text.replace(/^([ \t]*)(\[from |Owner: )/gm, "$1\\$2");
 export const inboundText = (message: Parameters<typeof provenanceLabel>[0] & { body: string }) =>
   `${provenanceLabel(message)}\n${escapeLabels(message.body)}`;
 
