@@ -38,7 +38,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
-      # The draft exists before the builds start so the three parallel uploads share one release.
+      # The draft exists before the builds start so the parallel uploads share one release.
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
@@ -52,7 +52,7 @@ jobs:
           else
             gh release create "$TAG" --repo "$RELEASE_REPO" --draft \
               --title "Bee Bot ${TAG#v}" \
-              --notes "Bee Bot ${TAG#v} for Windows, macOS and Linux."
+              --notes "Bee Bot ${TAG#v} for Windows."
           fi
 
   build:
@@ -63,11 +63,12 @@ jobs:
         include:
           - os: windows-latest
             platform: --win
-          - os: macos-latest
-            # Separate builds keep each download half the size of a universal app; electron-updater picks the matching arch.
-            platform: --mac --x64 --arm64
-          - os: ubuntu-latest
-            platform: --linux
+          # Windows only for now. Uncomment these to ship macOS and Linux again, and restore the release notes above.
+          # - os: macos-latest
+          #   # Separate builds keep each download half the size of a universal app; electron-updater picks the matching arch.
+          #   platform: --mac --x64 --arm64
+          # - os: ubuntu-latest
+          #   platform: --linux
     runs-on: ${{ matrix.os }}
     environment: release
     steps:
