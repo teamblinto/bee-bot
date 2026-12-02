@@ -296,6 +296,21 @@ describe("ack filter", () => {
     expect(store.tasks.getTask(taskId)?.status).toBe("done");
   });
 
+  it("a dropped acknowledgment doesn't ride along with the owner's next message", async () => {
+    const { store } = open(replying('{"ack":true,"confidence":0.95}'));
+    const { ava, taskId } = exchange(store, "Done.");
+    await vi.waitFor(() => expect(store.isWakeHeld(`result:${taskId}`)).toBe(false));
+    store.sendMessage({
+      id: NodeCrypto.randomUUID(),
+      roomId: ava.roomId,
+      body: "List three risks.",
+      attended: true,
+    });
+    const { prompt } = start(store, ava.id);
+    expect(prompt).toContain("List three risks.");
+    expect(prompt).not.toContain("Done.");
+  });
+
   it("wakes on doubt", async () => {
     const never: Quick = () => new Promise(() => {});
     for (const quick of [

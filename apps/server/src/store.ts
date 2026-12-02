@@ -1162,6 +1162,7 @@ const HeldWake = Attended.extend({
   hop: z.number(),
   depth: z.number(),
 });
+const WakeScope = z.object({ scopeId: z.string() });
 const Count = z.object({ count: z.number() });
 const Progress = z.object({
   noProgressRuns: z.number(),
@@ -1753,6 +1754,9 @@ export function openEventStore(dataDir: string) {
        SELECT 1 FROM messages m JOIN scopes s ON s.room_id = m.room_id
        WHERE s.id = wakes.scope_id AND m.author = 'human' AND m.event_seq > s.acked_event_seq
          AND m.event_seq > (SELECT event_seq FROM messages WHERE id = ?2))`,
+  );
+  const selectWakeScope = db.prepare(
+    "SELECT scope_id AS scopeId FROM wakes WHERE idempotency_key = ?",
   );
   const dropOrReleaseHeld = (key: string, messageId: string) => {
     if (dropHeld.run(key, messageId).changes > 0) {
@@ -3387,8 +3391,20 @@ export function openEventStore(dataDir: string) {
     isWakeHeld: (key: string) => selectHeldWake.get(key) !== undefined,
     skipsLead,
     releaseHeldWake: (key: string) => releaseHeld.run(key).changes > 0,
+    // A dropped result is acked so it can't ride along with a later turn, but only when nothing
+    // older is still unacked: acking moves a watermark, not one message.
     dropHeldWake: (key: string, messageId: string) =>
-      transaction(() => dropOrReleaseHeld(key, messageId)),
+      transaction(() => {
+        if (!dropOrReleaseHeld(key, messageId)) {
+          return false;
+        }
+        const { scopeId } = WakeScope.parse(selectWakeScope.get(key));
+        const [first] = unackedInput(getScope(scopeId));
+        if (first?.id === messageId) {
+          advanceAck.run(first.seq, scopeId);
+        }
+        return true;
+      }),
     // An explicit mention may have released the held wake already: the pick is woken anyway. A
     // stop that cancelled it wakes no one.
     redirectHeldWake: (key: string, message: { id: string; roomId: string }, botId: string) =>
