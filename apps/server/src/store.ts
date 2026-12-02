@@ -1349,7 +1349,7 @@ function routineBody({ kind, name, timezone, prompt }: Routine, slot: string, la
     kind === "once"
       ? `[Wakeup you scheduled for ${slot} (UTC), late_by ${lateBy} minutes]`
       : `[Routine "${oneLine(name)}": scheduled_for ${slot} (${timezone}), late_by ${lateBy} minutes]`;
-  return `${header}\n\n${prompt}`;
+  return `${header}\n\n${escapeLabels(prompt)}`;
 }
 
 // Synchronous, and not re-entrant: a module's write can't run inside another's transaction.

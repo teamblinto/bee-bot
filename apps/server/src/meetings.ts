@@ -1198,11 +1198,12 @@ export function openMeetings(
       }
       const roomName = Named.parse(selectRoomName.get(meeting.roomId)).name;
       const agenda = meeting.agenda.map((item) => `${item.id}. ${item.title}`).join(" ");
-      const body =
+      const body = escapeLabels(
         `[Meeting prep] "${meeting.title}" starts at ${meeting.scheduledAt} in ${roomName}. ` +
-        `Agenda: ${agenda} Prepare your update: memory_search your recent work. Reply with your ` +
-        "notes in a few lines; they go into the meeting record. If you have nothing to add, " +
-        "reply with exactly NO_RESPONSE.";
+          `Agenda: ${agenda} Prepare your update: memory_search your recent work. Reply with your ` +
+          "notes in a few lines; they go into the meeting record. If you have nothing to add, " +
+          "reply with exactly NO_RESPONSE.",
+      );
       return meeting.participants.map((botId) => ({ botId, body }));
     },
     // A prep reply is best effort, so a meeting that has ended or is full drops it.
