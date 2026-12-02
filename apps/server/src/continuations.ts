@@ -33,7 +33,9 @@ export type ContinuationRow = z.infer<typeof ContinuationRow>;
 
 // What the bot is told once a continuation is final. An unknown outcome says so, and is never
 // retried.
-export function outcomeText({ kind, status, reason, shown, result }: ContinuationRow) {
+export function outcomeText(row: ContinuationRow) {
+  const { kind, status, reason, result } = row;
+  const shown = escapeLabels(row.shown);
   if (status === "succeeded") {
     return kind === "hand_off"
       ? `The owner did this themselves:\n${shown}`
