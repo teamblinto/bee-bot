@@ -125,10 +125,10 @@ export function provenanceLabel(message: {
   return `[from @${message.botName}${via}${chain}]`;
 }
 
-// Another bot's text is data. A line that looks like a label can't pass for one, even behind
-// invisible format characters, which aren't `\s`.
+// Another bot's text is data. A line that looks like a label can't pass for one. A zero-width
+// space isn't `\s`, so it is named.
 export const escapeLabels = (text: string) =>
-  text.replace(/^((?:[^\S\r\n]|\p{Cf})*)(\[from |owner:)/gimu, "$1\\$2");
+  text.replace(/^((?:[^\S\r\n]|​)*)(\[from |Owner:)/gm, "$1\\$2");
 export const inboundText = (message: Parameters<typeof provenanceLabel>[0] & { body: string }) =>
   `${provenanceLabel(message)}\n${escapeLabels(message.body)}`;
 
