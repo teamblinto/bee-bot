@@ -14,7 +14,7 @@ import {
 import { z } from "zod";
 
 import type { StoreTx } from "./store.ts";
-import type { ChainPoint } from "./tasks.ts";
+import { type ChainPoint, escapeLabels } from "./tasks.ts";
 
 export type MeetingRefusal =
   | "not_running"
@@ -122,8 +122,6 @@ function newestWithin(lines: string[], limit: number) {
 // Record text sits on one frame line, so it can't fake a new line or header.
 const oneLine = (text: string) => text.replace(/[\r\n]+/g, " ");
 
-const escapeProvenance = (text: string) => text.replace(/^\[from /gm, "\\[from ");
-
 export function meetingFrame(
   meeting: Meeting,
   botId: string,
@@ -178,7 +176,7 @@ export function meetingFrame(
         "After start_item, next_round, ask_participant or propose, end your turn; you are woken when everyone has answered.",
       ]
     : ["Answer the facilitator's latest prompt briefly, or reply NO_RESPONSE."];
-  return escapeProvenance(
+  return escapeLabels(
     [
       `[meeting] "${meeting.title}"`,
       facilitator
@@ -218,7 +216,7 @@ export function renderMinutes(meeting: Meeting, names: Map<string, string>) {
           }),
       );
   const plain = (kind: MeetingRecordKind) => of(kind).map(({ text }) => `- ${text}`);
-  return escapeProvenance(
+  return escapeLabels(
     [
       [
         `## Minutes: ${meeting.title}`,

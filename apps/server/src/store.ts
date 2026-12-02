@@ -67,7 +67,7 @@ import { inboxTarget, skillsTarget as boxSkillsDir } from "@beebot/boxd/protocol
 import { openSkills, skillsDir } from "./skills.ts";
 import { openConnectors, reservedSlug, slugFrom } from "./connectors.ts";
 import { isNoResponse, noResponse, route } from "./routing.ts";
-import { type ChainPoint, inboundText, openTasks } from "./tasks.ts";
+import { type ChainPoint, escapeLabels, inboundText, openTasks } from "./tasks.ts";
 import { openWaits } from "./waits.ts";
 import { attemptOutcome, ownerAwayMs, slotOutcome, staggerMs } from "./routinePolicy.ts";
 import { dueSlot, nextSlot } from "./routines.ts";
@@ -1289,8 +1289,9 @@ export function buildDigest(newestFirst: ReadonlyArray<DigestLine>, frame = hist
   const { header, footer } = frame;
   let room = digestCap - header.length - footer.length - 2;
   const lines: string[] = [];
-  for (const { author, body, label: name } of newestFirst) {
+  for (const { author, body: text, label: name } of newestFirst) {
     const label = `${name ?? (author === "human" ? "Owner" : "Bot")}: `;
+    const body = author === "human" ? text : escapeLabels(text);
     const size = label.length + body.length + 1;
     if (size > room) {
       if (lines.length === 0) {
@@ -2365,15 +2366,16 @@ export function openEventStore(dataDir: string) {
         ...(turns.length > 0 ? turns : ["  - No turns yet."]),
       ];
     });
-    return [mentionFrame.header, ...lines, mentionFrame.footer]
-      .join("\n")
-      .replace(/^\[from /gm, "\\[from ");
+    return escapeLabels([mentionFrame.header, ...lines, mentionFrame.footer].join("\n"));
   }
 
   const roomLine = (scope: Scope, line: Input) => {
     const { author, botId, name } = line;
     const label = author === "human" ? "Owner" : botId === scope.botId ? "You" : (name ?? "Bot");
-    const body = withFiles(scope.botId, line);
+    const body =
+      author === "human"
+        ? withFiles(scope.botId, line)
+        : escapeLabels(withFiles(scope.botId, line));
     const capped = body.length > roomItemChars ? `${body.slice(0, roomItemChars)}…` : body;
     return { author, body: capped, label };
   };
