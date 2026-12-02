@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { type Lookup, systemLookup } from "./connectors.ts";
 import type { EventStore, StoreTx } from "./store.ts";
+import { escapeLabels } from "./tasks.ts";
 
 export const WaitCondition = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("task_done"), task_id: z.string() }),
@@ -81,13 +82,13 @@ export function openWaits(
 
   function body(wait: Wait, outcome: Outcome, summary: string) {
     if (outcome === "met") {
-      return `[Wait met after ${minutesBetween(wait.createdAt, Date.now())} minutes: ${summary}]\n\n${wait.note}`;
+      return `[Wait met after ${minutesBetween(wait.createdAt, Date.now())} minutes: ${summary}]\n\n${escapeLabels(wait.note)}`;
     }
     if (outcome === "expired") {
       const timeout = minutesBetween(wait.createdAt, Date.parse(wait.expiresAt));
-      return `[Wait timed out after ${timeout} minutes: ${summary} didn't happen]\n\n${wait.note}`;
+      return `[Wait timed out after ${timeout} minutes: ${summary} didn't happen]\n\n${escapeLabels(wait.note)}`;
     }
-    return `[Wait ended: ${summary} no longer exists]\n\n${wait.note}`;
+    return `[Wait ended: ${summary} no longer exists]\n\n${escapeLabels(wait.note)}`;
   }
 
   return {

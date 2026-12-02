@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { openAudit } from "./audit.ts";
 import type { StoreTx } from "./store.ts";
+import { escapeLabels } from "./tasks.ts";
 
 const waitingPrefix = "waiting: ";
 
@@ -36,10 +37,10 @@ export function outcomeText({ kind, status, reason, shown, result }: Continuatio
   if (status === "succeeded") {
     return kind === "hand_off"
       ? `The owner did this themselves:\n${shown}`
-      : `Approved and done:\n${shown}\n\nResult:\n${result ?? ""}`;
+      : `Approved and done:\n${shown}\n\nResult:\n${escapeLabels(result ?? "")}`;
   }
   if (status === "failed") {
-    return `Approved, but it failed:\n${shown}\n\n${result ?? ""}`;
+    return `Approved, but it failed:\n${shown}\n\n${escapeLabels(result ?? "")}`;
   }
   if (status === "unknown") {
     return `Outcome unknown: Bee stopped while running this and did not retry it. Check before trying again:\n${shown}`;
