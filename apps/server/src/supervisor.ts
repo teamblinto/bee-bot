@@ -594,7 +594,8 @@ export function createSupervisor({
       pumping = false;
     }
     try {
-      const due = store.nextDueAt(new Date().toISOString());
+      // From the pump's own start, so a deadline that came due while it ran still wakes it.
+      const due = store.nextDueAt(now);
       const delay =
         due === null ? maxIdleMs : Math.min(Math.max(Date.parse(due) - Date.now(), 0), maxIdleMs);
       schedule(dirty ? Math.min(delay, observeMs) : delay);
