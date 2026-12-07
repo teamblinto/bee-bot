@@ -252,6 +252,7 @@ const bot: Bot = {
   summary: null,
   status: "ready",
   pauseReason: null,
+  pauseDetail: null,
   roomId: "r",
   engineAccountId: "fake",
   model: "sonnet",

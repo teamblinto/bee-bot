@@ -16,7 +16,8 @@ export type TurnOutcome =
   | { kind: "completed"; text: string }
   | { kind: "failed" }
   | { kind: "limited"; retryAfterMs: number }
-  | { kind: "auth_failed"; pauseReason?: PauseReason }
+  // `detail`: what the CLI said, for a pause the owner can't see the cause of otherwise.
+  | { kind: "auth_failed"; pauseReason?: PauseReason; detail?: string | undefined }
   // The engine no longer has this session: the supervisor restarts from the room digest.
   | { kind: "session_lost" }
   | { kind: "folder_missing" }

@@ -727,7 +727,11 @@ describe("the credential gate", () => {
   it("pauses a CLI that exits before the handshake as not started, not logged out", async () => {
     const said = vi.spyOn(console, "error").mockImplementation(() => {});
     const { outcome, delivered } = turn("unknown-flag");
-    expect(await outcome).toEqual({ kind: "auth_failed", pauseReason: "cli_failed" });
+    expect(await outcome).toEqual({
+      kind: "auth_failed",
+      pauseReason: "cli_failed",
+      detail: expect.stringContaining("unknown option"),
+    });
     expect(delivered()).toBe(0);
     expect(said).toHaveBeenCalledWith(expect.stringContaining("unknown option"));
     said.mockRestore();

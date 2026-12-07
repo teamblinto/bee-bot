@@ -197,6 +197,8 @@ it("lets onboarding through on any version or an unknown login, but not a real p
   expect(engineFix(missing)?.command).toBeUndefined();
   expect(engineFix(missing, { os: "macos", linuxFamily: null })?.command).toContain("install.sh");
   expect(fixFor({ pauseReason: "cli_failed" })).toBe("Claude Code didn't start");
+  const failed = { ...ready, pauseReason: "cli_failed" } as const;
+  expect(engineFix(failed, { os: "windows", linuxFamily: null })?.command).toBe("claude update");
   expect(fixFor({ auth: "unauthenticated", pauseReason: "auth_failed" })).toBe(
     "Claude isn't logged in",
   );
@@ -209,4 +211,13 @@ it("sends a boxed bot's lost login to its Log in panel, never to a terminal", ()
   expect(boxLoginLine("auth_failed", "codex")).toMatch(/^Codex /);
   expect(boxLoginLine("auth_failed", "claude", "api_key")).toBeUndefined();
   expect(boxLoginLine("cli_failed", "claude")).toBeUndefined();
+});
+
+it("never tells a boxed bot that didn't start to update the CLI on this computer", () => {
+  expect(pauseLine("cli_failed", "claude")).toMatch(/update/i);
+  for (const engine of ["claude", "codex"]) {
+    const line = pauseLine("cli_failed", engine, "subscription", true);
+    expect(line).toContain("this bot's computer");
+    expect(line).not.toMatch(/update|terminal/i);
+  }
 });

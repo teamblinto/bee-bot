@@ -158,6 +158,8 @@ export const Bot = z.object({
   summary: z.string().nullable(),
   status: z.enum(["ready", "paused"]),
   pauseReason: PauseReason.nullable(),
+  // What the engine CLI said when it didn't start, for a `cli_failed` pause.
+  pauseDetail: z.string().nullable(),
   roomId: z.string(),
   engineAccountId: z.string(),
   model: BotModel,
@@ -353,7 +355,12 @@ export const HostPlatform = z.object({
 });
 export type HostPlatform = z.infer<typeof HostPlatform>;
 
-export const SetupStep = z.enum(["claude-install", "claude-login", "podman-install"]);
+export const SetupStep = z.enum([
+  "claude-install",
+  "claude-login",
+  "claude-update",
+  "podman-install",
+]);
 export type SetupStep = z.infer<typeof SetupStep>;
 
 // One place for the commands, so the screen shows exactly what the terminal will run. Null when
@@ -366,6 +373,8 @@ export function setupCommand({ os, linuxFamily }: HostPlatform, step: SetupStep)
         : "curl -fsSL https://claude.ai/install.sh | bash";
     case "claude-login":
       return "claude auth login";
+    case "claude-update":
+      return "claude update";
     case "podman-install":
       if (os === "windows") {
         // Podman machines run on WSL 2; `wsl --install` is a no-op where it already is.

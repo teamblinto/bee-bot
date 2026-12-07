@@ -277,20 +277,20 @@ function ClaudeRow({
   const step = !engine.cliFound
     ? "claude-install"
     : engine.pauseReason === "cli_failed"
-      ? undefined
+      ? "claude-update"
       : "claude-login";
+  const labels = {
+    "claude-install": "Install",
+    "claude-update": "Update",
+    "claude-login": "Sign in",
+  };
   return (
     <Dependency
       key={step}
       name={name}
       state="missing"
       line={fix.label}
-      action={
-        step && {
-          label: step === "claude-install" ? "Install" : "Sign in",
-          command: { type: "open-setup-terminal", step },
-        }
-      }
+      action={{ label: labels[step], command: { type: "open-setup-terminal", step } }}
       command={host && fix.command}
     >
       {step !== "claude-install" && engine.auth !== "unauthenticated" && (

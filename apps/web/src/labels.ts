@@ -93,8 +93,8 @@ export function engineFix(engine: EngineStatus, host?: HostPlatform) {
   if (engine.pauseReason === "cli_failed") {
     return {
       label: "Claude Code didn't start",
-      text: "Bee Bot found Claude Code, but it didn't answer. Run it from a terminal to see what's wrong, then check again.",
-      command: "claude --version",
+      text: "Bee Bot found Claude Code, but it didn't answer. Update it from a terminal, then check again.",
+      command: host && setupCommand(host, "claude-update"),
     };
   }
   if (engine.pauseReason === "config_dir") {
@@ -162,7 +162,12 @@ export function pauseLine(
   reason: NonNullable<Bot["pauseReason"]>,
   accountId: string,
   lane: EngineLane = "subscription",
+  box = false,
 ) {
+  // A box's CLI is pinned in its image, so nothing the owner runs updates it.
+  if (reason === "cli_failed" && box) {
+    return `${accountId === "codex" ? "Codex" : "Claude Code"} in this bot's computer didn't start. Resume to try again.`;
+  }
   if (reason === "credential_source") {
     return credentialLines[accountId === "codex" ? "codex" : "claude"][lane];
   }
@@ -172,8 +177,7 @@ export function pauseLine(
     cli_missing: "Claude Code wasn't found. Install it, then Resume.",
     // Only a pause from an older Bee Bot: versions no longer block.
     cli_version: "Paused by an old version check that no longer applies. Resume to continue.",
-    cli_failed:
-      "Claude Code was found but didn't start. Update it with claude update, then Resume.",
+    cli_failed: "Claude Code didn't start. Update it, then Resume.",
     config_dir:
       "CLAUDE_CONFIG_DIR is set and Bee Bot ignores it, so Claude looks logged out. Run claude auth login, then Resume.",
     browser_session:

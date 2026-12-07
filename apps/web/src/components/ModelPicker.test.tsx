@@ -240,6 +240,7 @@ const bot = (model: string, effort: Bot["effort"] = null): Bot => ({
   summary: null,
   status: "ready",
   pauseReason: null,
+  pauseDetail: null,
   roomId: "r",
   engineAccountId: "claude",
   model,

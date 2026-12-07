@@ -10,6 +10,7 @@ const bot: Bot = {
   summary: null,
   status: "ready",
   pauseReason: null,
+  pauseDetail: null,
   roomId: "room-1",
   engineAccountId: "codex",
   model: "gpt-5",

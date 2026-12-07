@@ -1108,6 +1108,12 @@ export const migrations: Array<{
     ALTER TABLE meetings ADD COLUMN prep_minutes INTEGER;
     ALTER TABLE meetings ADD COLUMN prep_sent_at TEXT;`,
   },
+  {
+    name: "bot_pause_detail",
+    // Stored events lack the new required field, so they would not parse. Clients get a snapshot.
+    sql: `DELETE FROM events;
+    ALTER TABLE bots ADD COLUMN pause_detail TEXT;`,
+  },
 ];
 
 const Migration = z.object({ id: z.number(), name: z.string() });
@@ -1236,6 +1242,7 @@ export type FinishedRun = {
   attachmentIds?: string[];
   blockedUntil?: string;
   pauseBot?: PauseReason;
+  pauseDetail?: string | undefined;
 };
 
 const RunWake = z.object({
@@ -1431,7 +1438,7 @@ export function openEventStore(dataDir: string) {
   }
 
   const botColumns = `b.id, b.name, b.personality, b.summary, b.status, b.pause_reason AS pauseReason,
-    r.id AS roomId, b.engine_account_id AS engineAccountId, b.model, b.effort, b.mode, b.access,
+    b.pause_detail AS pauseDetail, r.id AS roomId, b.engine_account_id AS engineAccountId, b.model, b.effort, b.mode, b.access,
     b.boundary, b.manifest, b.control, b.avatar_seed AS avatarSeed, b.project_path AS projectPath,
     b.unattended_lane AS unattendedLane, b.egress_any_site AS egressAnySite,
     b.archived_at AS archivedAt, b.daily_token_cap AS dailyTokenCap,
@@ -1493,7 +1500,9 @@ export function openEventStore(dataDir: string) {
   const updateBotEngine = db.prepare(
     "UPDATE bots SET model = ?, effort = ?, mode = ?, access = ? WHERE id = ?",
   );
-  const updateBotStatus = db.prepare("UPDATE bots SET status = ?, pause_reason = ? WHERE id = ?");
+  const updateBotStatus = db.prepare(
+    "UPDATE bots SET status = ?, pause_reason = ?, pause_detail = ? WHERE id = ?",
+  );
   const archiveRow = db.prepare(
     "UPDATE bots SET archived_at = ? WHERE id = ? AND archived_at IS NULL",
   );
@@ -3066,12 +3075,18 @@ export function openEventStore(dataDir: string) {
       .object({ usd: z.number(), tokens: z.number() })
       .parse(sumBotSpend.get(botId, new Date(Date.parse(now) - 86_400_000).toISOString()));
 
-  // Whatever clears a pause, a bot still over its cap stays paused for it.
-  function setPause(botId: string, reason: Bot["pauseReason"], now = new Date().toISOString()) {
+  // Whatever clears a pause, a bot still over its cap stays paused for it. Any change of pause
+  // drops the detail, which belongs to the pause that set it.
+  function setPause(
+    botId: string,
+    reason: Bot["pauseReason"],
+    now = new Date().toISOString(),
+    detail: string | null = null,
+  ) {
     const before = getBot(botId);
     const overCap = before && capHit(spentToday(botId, now), before);
     const next = reason ?? (overCap ? "budget" : null);
-    updateBotStatus.run(next ? "paused" : "ready", next, botId);
+    updateBotStatus.run(next ? "paused" : "ready", next, reason ? detail : null, botId);
     const bot = getBot(botId);
     if (bot) {
       emit({ type: "bot.changed", bot });
@@ -4468,7 +4483,7 @@ export function openEventStore(dataDir: string) {
           });
         }
         if (finished.pauseBot) {
-          setPause(run.botId, finished.pauseBot);
+          setPause(run.botId, finished.pauseBot, now, finished.pauseDetail ?? null);
         }
         enforceSpendCaps(run.botId, now);
       }),

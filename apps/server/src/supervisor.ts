@@ -82,6 +82,7 @@ function finishedRun(
       status: "Failed",
       reason: "auth_failed",
       pauseBot: outcome.pauseReason ?? "auth_failed",
+      pauseDetail: outcome.detail,
     };
   }
   if (outcome.kind === "waiting") {

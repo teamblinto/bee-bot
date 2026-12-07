@@ -657,9 +657,13 @@ function runProcess({
       // A logged-out CLI still answers `initialize`, so one that never did failed to start: an
       // older CLI exits on a flag it doesn't know. Before the gate no prompt is out, so stderr is safe.
       if (gate === "pending" || gate === "silent") {
-        const said = stderr.trim().split(/\r?\n/).pop()?.slice(0, 300) || "nothing";
-        console.error(`beebotd: Claude Code didn't start. It said: ${said}`);
-        return { kind: "auth_failed", pauseReason: "cli_failed" } satisfies TurnOutcome;
+        const said = stderr.trim().split(/\r?\n/).pop()?.trim().slice(0, 300) || undefined;
+        console.error(`beebotd: Claude Code didn't start. It said: ${said ?? "nothing"}`);
+        return {
+          kind: "auth_failed",
+          pauseReason: "cli_failed",
+          detail: said,
+        } satisfies TurnOutcome;
       }
       return { kind: "auth_failed", pauseReason: gate } satisfies TurnOutcome;
     }

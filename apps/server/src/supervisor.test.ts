@@ -1071,6 +1071,23 @@ describe("engine accounts", () => {
     await expectStatus(store, bot, "Failed");
     expect(store.state().bots[0]?.pauseReason).toBe("cli_missing");
   });
+
+  it("keeps what the CLI said with its pause, until the pause changes", async () => {
+    const engine = scriptedEngine();
+    const { store, createBot, send } = await boot(engine.runTurn);
+    const bot = await createBot();
+    await send(bot, "hello");
+    await expectTurns(engine, 1);
+    const detail = "error: unknown option '--bee'";
+    engine.turns[0]?.finish({ kind: "auth_failed", pauseReason: "cli_failed", detail });
+    await expectStatus(store, bot, "Failed");
+    expect(store.getBot(bot.id)).toMatchObject({ pauseReason: "cli_failed", pauseDetail: detail });
+
+    store.setBotPause(bot.id, "owner");
+    expect(store.getBot(bot.id)).toMatchObject({ pauseReason: "owner", pauseDetail: null });
+    store.setBotPause(bot.id, null);
+    expect(store.getBot(bot.id)).toMatchObject({ status: "ready", pauseDetail: null });
+  });
 });
 
 describe("reconnecting", () => {

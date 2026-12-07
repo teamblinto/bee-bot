@@ -239,8 +239,11 @@ export function ChatView({
     bot.boundary === "box" && bot.engineAccountId !== "fake" && bot.pauseReason
       ? boxLoginLine(bot.pauseReason, bot.engineAccountId, account?.lane)
       : undefined;
+  const box = bot.boundary === "box";
   const pauseNotice =
-    boxLogin ?? (bot.pauseReason && pauseLine(bot.pauseReason, bot.engineAccountId, account?.lane));
+    boxLogin ??
+    (bot.pauseReason && pauseLine(bot.pauseReason, bot.engineAccountId, account?.lane, box));
+  const canUpdate = bot.pauseReason === "cli_failed" && !box && bot.engineAccountId === "claude";
   const notices = [
     status !== "connected" && connectionLines[status],
     pauseNotice,
@@ -363,7 +366,27 @@ export function ChatView({
                 className="mb-2 flex items-center gap-2 rounded-card border border-edge-subtle bg-sidebar py-2 pr-2 pl-3"
               >
                 <Info {...iconProps} className="shrink-0 text-ink-secondary" />
-                <p className="flex-1 py-1">{notice}</p>
+                <div className="min-w-0 flex-1 py-1">
+                  <p>{notice}</p>
+                  {notice === pauseNotice && bot.pauseDetail && (
+                    <p className="mt-1 text-body-s wrap-anywhere text-ink-secondary">
+                      {bot.engineAccountId === "codex" ? "Codex" : "Claude Code"} said:{" "}
+                      {bot.pauseDetail}
+                    </p>
+                  )}
+                </div>
+                {notice === pauseNotice && canUpdate && (
+                  <button
+                    type="button"
+                    className="button button-sm button-outline shrink-0"
+                    disabled={!connected}
+                    onClick={() =>
+                      void sendCommand({ type: "open-setup-terminal", step: "claude-update" })
+                    }
+                  >
+                    Update Claude Code
+                  </button>
+                )}
                 {notice === boxLogin && (
                   <button
                     type="button"
