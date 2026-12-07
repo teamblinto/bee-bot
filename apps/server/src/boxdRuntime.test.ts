@@ -32,7 +32,13 @@ describe("boxd adapter", () => {
           const stdout = new PassThrough();
           stdout.write("bye");
           const exited = new Promise<number>((resolve) => setImmediate(() => resolve(0)));
-          return { stdin: new PassThrough(), stdout, kill: () => {}, exited };
+          return {
+            stdin: new PassThrough(),
+            stdout,
+            stderr: new PassThrough(),
+            kill: () => {},
+            exited,
+          };
         }
         return fake.podman.spawn(
           args[at] === "xdotool"

@@ -153,7 +153,7 @@ describe("container specs", () => {
         binds: [{ source: "/state/bots/bot-1/box", target: "/run/bee/bot", readOnly: true }],
       }),
     );
-    expect(engine).toContain("/state/bots/bot-1/box:/run/bee/bot:ro,nosuid,nodev,noexec");
+    expect(engine).toContain("/state/bots/bot-1/box:/run/bee/bot:ro,z,nosuid,nodev,noexec");
     expect(flag(engine, "--add-host")).toBe("proxy.beebot:10.0.0.2");
   });
 

@@ -287,9 +287,11 @@ export function createArgs(spec: ContainerSpec) {
     spec.dns ?? "none",
     ...Object.entries(spec.hosts).flatMap(([host, ip]) => ["--add-host", `${host}:${ip}`]),
     ...spec.volumes.flatMap(({ name, target }) => ["-v", `${name}:${target}`]),
+    // z: an SELinux host (a macOS machine's Fedora CoreOS) otherwise keeps the container out of a
+    // home-labelled source. Shared, not Z, since boxes of one account share its credentials.
     ...spec.binds.flatMap(({ source, target, readOnly }) => [
       "-v",
-      `${source}:${target}:${readOnly ? "ro," : ""}nosuid,nodev,noexec`,
+      `${source}:${target}:${readOnly ? "ro," : ""}z,nosuid,nodev,noexec`,
     ]),
     ...labelArgs(spec.labels),
     spec.image,

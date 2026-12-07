@@ -1,3 +1,5 @@
+import type { Readable } from "node:stream";
+
 import type { Child, Podman } from "./podman.ts";
 import type { EgressAttachment, Role } from "./policy.ts";
 
@@ -83,10 +85,10 @@ export function createPodmanEgress(options: PodmanEgressOptions): Egress {
     return result.stdout.trim();
   }
 
-  function lines(child: Child, onLine: (line: string) => void) {
+  function lines(stream: Readable, onLine: (line: string) => void) {
     let buffered = "";
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
+    stream.setEncoding("utf8");
+    stream.on("data", (chunk: string) => {
       buffered += chunk;
       const parts = buffered.split("\n");
       buffered = parts.pop() ?? "";
@@ -101,7 +103,7 @@ export function createPodmanEgress(options: PodmanEgressOptions): Egress {
   function connectControl() {
     const child = control();
     const waiting: ((reply: string) => void)[] = [];
-    lines(child, (line) => waiting.shift()?.(line));
+    lines(child.stdout, (line) => waiting.shift()?.(line));
     void child.exited.then(() => {
       for (const resolve of waiting.splice(0)) {
         resolve("closed");
@@ -179,19 +181,22 @@ export function createPodmanEgress(options: PodmanEgressOptions): Egress {
           "128",
           "--network",
           upstream,
-          ...(options.nodeDir === null ? [] : ["-v", `${options.nodeDir}:/opt/node:ro`]),
+          // z: see the binds in createArgs.
+          ...(options.nodeDir === null ? [] : ["-v", `${options.nodeDir}:/opt/node:ro,z`]),
           "-v",
-          `${options.script}:/opt/egress/egress.mjs:ro`,
+          `${options.script}:/opt/egress/egress.mjs:ro,z`,
           "-v",
-          `${options.relayDir}:/run/bee-relay:ro`,
+          `${options.relayDir}:/run/bee-relay:ro,z`,
           options.image,
           node,
           "/opt/egress/egress.mjs",
         ],
         {},
       );
+      // Podman's own errors, such as a mount it was refused, only show up here.
+      lines(child.stderr, (line) => log(`egress: ${line}`));
       const ready = new Promise<void>((resolve, reject) => {
-        lines(child, (line) => {
+        lines(child.stdout, (line) => {
           if (line.includes('"ev":"ready"')) {
             resolve();
           } else {

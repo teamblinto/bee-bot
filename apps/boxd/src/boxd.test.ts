@@ -111,7 +111,7 @@ describe("boxd", () => {
     const engine = fake.resources.container.get(names.container.engine)!.args.join(" ");
     const browser = fake.resources.container.get(names.container.browser)!.args.join(" ");
     const botDir = NodePath.join(stateDir, "bots", box.botId, "box");
-    expect(engine).toContain(`${botDir}:/run/bee/bot:ro,`);
+    expect(engine).toContain(`${botDir}:/run/bee/bot:ro,z,`);
     expect(engine).toContain(
       `${NodePath.join(stateDir, "credentials", "claude")}:/run/bee/credential:`,
     );
@@ -170,7 +170,7 @@ describe("boxd", () => {
     await call("create");
     const engine = fake.resources.container.get(names.container.engine)!.args.join(" ");
     const skills = NodePath.join(stateDir, "bots", box.botId, "skills");
-    expect(engine).toContain(`${skills}:/run/bee/skills:ro,nosuid,nodev,noexec`);
+    expect(engine).toContain(`${skills}:/run/bee/skills:ro,z,nosuid,nodev,noexec`);
     const sha256 = "a".repeat(64);
     const data = Buffer.from("x").toString("base64");
     const skill = (path: string) => ({ skill: { name: "pdf", sha256, files: [{ path, data }] } });

@@ -198,7 +198,7 @@ export function createFakePodman({ failCreate }: { failCreate?: (name: string) =
       const [command = "", ...rest] = args.slice(script + 3);
       const child = NodeChildProcess.spawn(command, rest, {
         env,
-        stdio: ["pipe", "pipe", "ignore"],
+        stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });
       execs.set(execId, child);
@@ -207,9 +207,11 @@ export function createFakePodman({ failCreate }: { failCreate?: (name: string) =
         child.on("close", (code) => resolve(code));
       });
       child.stdin.on("error", () => {});
+      child.stderr.on("data", () => {});
       return {
         stdin: child.stdin,
         stdout: child.stdout,
+        stderr: child.stderr,
         kill: () => child.kill("SIGKILL"),
         exited,
       };

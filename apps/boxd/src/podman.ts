@@ -10,6 +10,7 @@ export type Result = { code: number; stdout: string; stderr: string };
 export type Child = {
   stdin: Writable;
   stdout: Readable;
+  stderr: Readable;
   kill: () => void;
   exited: Promise<number | null>;
 };
@@ -75,9 +76,11 @@ export function createPodman(binary = "podman"): Podman {
     spawn: (args, env) => {
       const file = envFile(args, env);
       const child = NodeChildProcess.spawn(binary, file.args, {
-        stdio: ["pipe", "pipe", "ignore"],
+        stdio: ["pipe", "pipe", "pipe"],
       });
       child.stdin.on("error", () => {});
+      // Drained, so a caller that never reads it can't stall podman on a full pipe.
+      child.stderr.on("data", () => {});
       const exited = new Promise<number | null>((resolve) => {
         child.on("error", () => resolve(null));
         child.on("close", (code) => resolve(code));
@@ -86,6 +89,7 @@ export function createPodman(binary = "podman"): Podman {
       return {
         stdin: child.stdin,
         stdout: child.stdout,
+        stderr: child.stderr,
         kill: () => child.kill("SIGKILL"),
         exited,
       };
