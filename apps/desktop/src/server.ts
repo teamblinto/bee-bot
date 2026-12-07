@@ -1,7 +1,9 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import { once } from "node:events";
+import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
+import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers/promises";
 
 import {
@@ -24,6 +26,7 @@ const maxRestarts = 3;
 const stableUptimeMs = 60_000;
 const maxPendingLines = 50;
 const maxUptimeMs = 30 * 24 * 60 * 60_000;
+const maxLogBytes = 5 * 1024 * 1024;
 
 type Options = Pick<
   Bootstrap,
@@ -54,13 +57,32 @@ function fail(reason: string) {
   }
 }
 
-function spawnServer(entry: string, bootstrap: Bootstrap) {
+// The installed app has no console, so this file is where beebotd's diagnostics can be found.
+export function openLog(dataDir: string) {
+  NodeFS.mkdirSync(dataDir, { recursive: true });
+  const path = NodePath.join(dataDir, "beebotd.log");
+  try {
+    if ((NodeFS.statSync(path, { throwIfNoEntry: false })?.size ?? 0) > maxLogBytes) {
+      NodeFS.renameSync(path, NodePath.join(dataDir, "beebotd.old.log"));
+    }
+  } catch {
+    // A log that can't be rotated keeps growing rather than stopping the server from starting.
+  }
+  return NodeFS.createWriteStream(path, { flags: "a" }).on("error", () => {});
+}
+
+function spawnServer(entry: string, bootstrap: Bootstrap, log: NodeFS.WriteStream) {
   const server = NodeChildProcess.spawn(process.execPath, [entry], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-    stdio: ["pipe", "inherit", "inherit"],
+    stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
   const startedAt = Date.now();
+  log.write(`${new Date(startedAt).toISOString()} beebotd starting\n`);
+  server.stdout.pipe(process.stdout);
+  server.stderr.pipe(process.stderr);
+  server.stdout.pipe(log, { end: false });
+  server.stderr.pipe(log, { end: false });
 
   // stdin stays open: the server treats EOF as the order to stop, which also covers our crash.
   server.stdin.on("error", () => {});
@@ -94,7 +116,7 @@ function spawnServer(entry: string, bootstrap: Bootstrap) {
     restarts += 1;
     setTimeout(() => {
       if (!stopping) {
-        child = spawnServer(entry, bootstrap);
+        child = spawnServer(entry, bootstrap, log);
       }
     }, delayMs);
   });
@@ -131,7 +153,7 @@ export async function startServer({ entry, ...options }: Options) {
   const port = await findFreePort();
   const token = NodeCrypto.randomBytes(32).toString("base64url");
   const url = `http://127.0.0.1:${port}`;
-  child = spawnServer(entry, { port, token, ...options });
+  child = spawnServer(entry, { port, token, ...options }, openLog(options.dataDir));
   await waitForReady(url, token);
   return { url, token };
 }
