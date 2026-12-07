@@ -52,7 +52,7 @@ jobs:
           else
             gh release create "$TAG" --repo "$RELEASE_REPO" --draft \
               --title "Bee Bot ${TAG#v}" \
-              --notes "Bee Bot ${TAG#v} for Windows."
+              --notes "Bee Bot ${TAG#v} for Windows and macOS."
           fi
 
   build:
@@ -63,12 +63,9 @@ jobs:
         include:
           - os: windows-latest
             platform: --win
-          # Windows only for now. Uncomment these to ship macOS and Linux again, and restore the release notes above.
-          # - os: macos-latest
-          #   # Separate builds keep each download half the size of a universal app; electron-updater picks the matching arch.
-          #   platform: --mac --x64 --arm64
-          # - os: ubuntu-latest
-          #   platform: --linux
+          - os: macos-latest
+            # Separate builds keep each download half the size of a universal app; electron-updater picks the matching arch.
+            platform: --mac --x64 --arm64
     runs-on: ${{ matrix.os }}
     environment: release
     steps:
