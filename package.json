@@ -10,7 +10,7 @@
     "build": "vp run --filter \"./apps/*\" --filter ./apps/boxd/egress build",
     "typecheck": "vp run -r --cache --concurrency-limit 4 typecheck",
     "lint": "vp lint --report-unused-disable-directives",
-    "test": "vp run -r test",
+    "test": "vp run -r --concurrency-limit 1 test",
     "fmt": "vp fmt",
     "fmt:check": "vp fmt --check",
     "dist:desktop:win": "vp run build && vp run --filter @beebot/desktop dist:win",
