@@ -1,6 +1,5 @@
 import type { Bot, EngineLane, RunReason } from "@beebot/contracts";
 
-export const dailyRunCap = 100;
 export const defaultMaxActiveBoxes = 3;
 
 type Admission = {
@@ -13,7 +12,6 @@ type Admission = {
   // The lane this run would take.
   lane: EngineLane;
   botStatus: Bot["status"];
-  runsInLastDay: number;
   blockedUntil: string | null;
   // Server mode's API-key budget for this calendar month (UTC), or null for none.
   monthlyBudgetUsd: number | null;
@@ -45,15 +43,13 @@ const overBudget = ({ engine, lane, monthlyBudgetUsd, spentThisMonthUsd }: Admis
 
 // Account concurrency is not decided here: a Queued run simply isn't claimable yet.
 export function admit(admission: Admission) {
-  const { attended, botStatus, runsInLastDay, blockedUntil, now } = admission;
+  const { attended, botStatus, blockedUntil, now } = admission;
   const refusal = attended ? null : unattendedRefusal(admission);
   let decision: Decision = { verdict: "admit" };
   if (refusal !== null) {
     decision = { verdict: "refuse", reason: refusal };
   } else if (botStatus === "paused") {
     decision = { verdict: "refuse", reason: "bot_paused" };
-  } else if (runsInLastDay >= dailyRunCap) {
-    decision = { verdict: "refuse", reason: "daily_cap" };
   } else if (overBudget(admission)) {
     decision = { verdict: "refuse", reason: "budget" };
   } else if (blockedUntil !== null && blockedUntil > now) {
@@ -61,13 +57,6 @@ export function admit(admission: Admission) {
   }
   return decision;
 }
-
-export const capHit = (
-  spent: { usd: number; tokens: number },
-  { dailyTokenCap, dailyUsdCap }: Pick<Bot, "dailyTokenCap" | "dailyUsdCap">,
-) =>
-  (dailyTokenCap !== null && spent.tokens >= dailyTokenCap) ||
-  (dailyUsdCap !== null && spent.usd >= dailyUsdCap);
 
 export const monthStart = (now: string) => `${now.slice(0, 7)}-01T00:00:00.000Z`;
 

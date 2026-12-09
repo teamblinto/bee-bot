@@ -26,8 +26,6 @@ const bot: Bot = {
   avatarSeed: 0,
   projectPath: "C:/Users/owner/project",
   archivedAt: null,
-  dailyTokenCap: null,
-  dailyUsdCap: null,
   parentBotId: null,
   version: 1,
 };
@@ -101,7 +99,7 @@ describe("usageOf", () => {
     const ended = {
       ...started,
       status: "Failed" as const,
-      reason: "timeout" as const,
+      reason: "engine_failed" as const,
       endedAt: "2026-01-01T00:01:02.000Z",
     };
     expect(usageOf({ type: "run.changed", run: ended }, lookup())).toEqual({
@@ -110,7 +108,7 @@ describe("usageOf", () => {
         engine: "codex",
         boundary: "box",
         status: "Failed",
-        reason: "timeout",
+        reason: "engine_failed",
         duration_ms: 60_000,
       },
     });
@@ -120,7 +118,7 @@ describe("usageOf", () => {
     const refused = {
       ...run,
       status: "Refused" as const,
-      reason: "daily_cap" as const,
+      reason: "bot_paused" as const,
       endedAt: run.createdAt,
     };
     expect(usageOf({ type: "run.changed", run: refused }, lookup())?.properties).toMatchObject({
@@ -158,10 +156,6 @@ describe("usageOf", () => {
     expect(
       usageOf({ type: "approval.changed", approval: decided }, lookup([approval.id]))?.properties,
     ).toMatchObject({ decision: "always" });
-    const timedOut = { ...approval, status: "expired" as const, reason: "timeout" as const };
-    expect(
-      usageOf({ type: "approval.changed", approval: timedOut }, lookup())?.properties,
-    ).toMatchObject({ decision: "expired" });
     const stopped = { ...approval, status: "denied" as const, reason: "stopped" as const };
     expect(usageOf({ type: "approval.changed", approval: stopped }, lookup())).toBeUndefined();
   });

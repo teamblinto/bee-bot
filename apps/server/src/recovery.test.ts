@@ -17,7 +17,7 @@ import { createOutboxWorker, type Deliver } from "./outbox.ts";
 import { continueWindowMs, outwardTool, recoveryVerdict } from "./recovery.ts";
 import { type EventStore, openEventStore } from "./store.ts";
 import { createSupervisor } from "./supervisor.ts";
-import { type AwakeClock, createAwakeClock, createWatchdog } from "./watchdog.ts";
+import { type AwakeClock, createAwakeClock } from "./watchdog.ts";
 
 let dataDir: string;
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -73,8 +73,6 @@ function scriptedEngine() {
 function boot(
   runTurn: RunTurn,
   options: {
-    turnTimeoutMs?: number;
-    silenceMs?: number;
     clock?: AwakeClock;
     prepareBox?: (botId: string) => Promise<void>;
     monthlyBudgetUsd?: number;
@@ -215,22 +213,6 @@ describe("awake time", () => {
     clock.observe();
     wall += 3_600_000;
     expect(clock.awakeNow()).toBe(1000);
-  });
-
-  it("never calls a tool in flight stalled, only silence", () => {
-    let wall = 0;
-    const clock = createAwakeClock(() => wall);
-    const watchdog = createWatchdog(clock, 10_000);
-    watchdog.toolStart("t1");
-    for (let at = 1000; at <= 60_000; at += 1000) {
-      wall = at;
-      expect(watchdog.stalled()).toBe(false);
-    }
-    watchdog.toolEnd("t1");
-    wall += 9000;
-    expect(watchdog.stalled()).toBe(false);
-    wall += 1000;
-    expect(watchdog.stalled()).toBe(true);
   });
 });
 
@@ -487,11 +469,10 @@ describe("a crash", () => {
 });
 
 describe("sleep and wake", () => {
-  it("runs the turn once and spends none of its deadline asleep", async () => {
+  it("runs the turn once across a sleep", async () => {
     let offset = 0;
     const engine = scriptedEngine();
     const { store, supervisor, send } = boot(engine.runTurn, {
-      turnTimeoutMs: 2000,
       clock: createAwakeClock(() => Date.now() + offset),
     });
     const bot = createBot(store);
@@ -516,32 +497,22 @@ describe("sleep and wake", () => {
     expect(store.state().runs).toHaveLength(1);
   });
 
-  it("spends none of a turn's deadline in a sleep nobody signalled", async () => {
+  it("lets a silent turn run past the old 10-minute limit until it finishes", async () => {
     let offset = 0;
     const engine = scriptedEngine();
-    const { store, send } = boot(engine.runTurn, {
-      turnTimeoutMs: 2000,
-      clock: createAwakeClock(() => Date.now() + offset),
-    });
+    // No gap reads as sleep, so every jump below is awake time.
+    const clock = createAwakeClock(() => Date.now() + offset, Number.POSITIVE_INFINITY);
+    const { store, send } = boot(engine.runTurn, { clock });
     const bot = createBot(store);
     send(bot, "hello");
     await expectTurns(engine, 1);
 
-    offset += 60 * 60_000;
-    await ticks(1);
+    offset += 11 * 60_000;
+    await ticks(2);
     expect(latestRun(store, bot)?.status).toBe("Running");
-    await expectStatus(store, bot, "Failed");
-    expect(latestRun(store, bot)?.reason).toBe("timeout");
-  });
 
-  it("stops a silent turn with no tool in flight", async () => {
-    const engine = scriptedEngine();
-    const { store, send } = boot(engine.runTurn, { silenceMs: 500 });
-    const bot = createBot(store);
-    send(bot, "hello");
-    await expectTurns(engine, 1);
-    await expectStatus(store, bot, "Failed");
-    expect(latestRun(store, bot)?.reason).toBe("timeout");
+    engine.turns[0]?.finish(reply);
+    await expectStatus(store, bot, "Completed");
   });
 });
 
@@ -781,115 +752,6 @@ describe("stop-all", () => {
     expect(store.tasks.getTask(t2.id)?.status).toBe("cancelled");
     expect(store.state().messages.filter((m) => m.roomId === third.roomId)).toEqual([]);
     expect(store.dueWakes(new Date(Date.now() + 120_000).toISOString())).toEqual([]);
-  });
-});
-
-describe("spend caps", () => {
-  it("pauses a bot with reason budget when a turn takes it past its daily token cap", async () => {
-    const engine = scriptedEngine();
-    const hungry: RunTurn = (turn) => {
-      turn.onTokens?.(5000);
-      return engine.runTurn(turn);
-    };
-    const { store, send } = boot(hungry);
-    const bot = createBot(store);
-    store.setSpendCaps(bot.id, { dailyTokenCap: 4000, dailyUsdCap: null });
-    send(bot, "hello");
-    await expectTurns(engine, 1);
-    expect(store.getBot(bot.id)?.status).toBe("ready");
-    engine.turns[0]?.finish(reply);
-    await expectStatus(store, bot, "Completed");
-    expect(store.getBot(bot.id)).toMatchObject({ status: "paused", pauseReason: "budget" });
-    expect(store.spentToday(bot.id, new Date().toISOString())).toEqual({ usd: 0, tokens: 5000 });
-
-    send(bot, "again");
-    await vi.waitFor(() => expect(latestRun(store, bot)).toMatchObject({ reason: "bot_paused" }));
-    expect(engine.turns).toHaveLength(1);
-  });
-
-  it("keeps a bot over its cap from running once an engine pause or the owner's clears", async () => {
-    const engine = scriptedEngine();
-    const hungry: RunTurn = (turn) => {
-      turn.onTokens?.(5000);
-      return engine.runTurn(turn);
-    };
-    const { store, send } = boot(hungry);
-    const bot = createBot(store);
-    store.setSpendCaps(bot.id, { dailyTokenCap: 4000, dailyUsdCap: null });
-    send(bot, "hello");
-    await expectTurns(engine, 1);
-    engine.turns[0]?.finish({ kind: "auth_failed" });
-    await expectStatus(store, bot, "Failed");
-    expect(store.getBot(bot.id)?.pauseReason).toBe("auth_failed");
-
-    store.setBotPause(bot.id, null);
-    expect(store.getBot(bot.id)).toMatchObject({ status: "paused", pauseReason: "budget" });
-    store.setBotPause(bot.id, "owner");
-    store.setBotPause(bot.id, null);
-    expect(store.getBot(bot.id)).toMatchObject({ status: "paused", pauseReason: "budget" });
-  });
-
-  it("admits no wake for a ready bot that is over its cap", async () => {
-    const engine = scriptedEngine();
-    const { store, send } = boot(engine.runTurn);
-    const bot = createBot(store);
-    send(bot, "hello");
-    await expectTurns(engine, 1);
-    store.recordTokens(latestRun(store, bot)!.id, 5000);
-    engine.turns[0]?.finish(reply);
-    await expectStatus(store, bot, "Completed");
-    store.setSpendCaps(bot.id, { dailyTokenCap: 4000, dailyUsdCap: null });
-    expect(store.getBot(bot.id)?.status).toBe("ready");
-
-    send(bot, "again");
-    await vi.waitFor(() => expect(latestRun(store, bot)).toMatchObject({ reason: "bot_paused" }));
-    expect(store.getBot(bot.id)).toMatchObject({ status: "paused", pauseReason: "budget" });
-    expect(engine.turns).toHaveLength(1);
-  });
-
-  it("refuses a queued run whose bot went over its cap before it started", () => {
-    const engine = scriptedEngine();
-    const { store, supervisor } = boot(engine.runTurn);
-    const bot = createBot(store);
-    store.sendMessage({
-      id: NodeCrypto.randomUUID(),
-      roomId: bot.roomId,
-      body: "hi",
-      attended: true,
-    });
-    const [wake] = store.dueWakes(new Date().toISOString());
-    store.queueRun(wake!);
-    store.recordTokens(latestRun(store, bot)!.id, 5000);
-    store.setSpendCaps(bot.id, { dailyTokenCap: 4000, dailyUsdCap: null });
-
-    supervisor.pump();
-    expect(latestRun(store, bot)).toMatchObject({ status: "Refused", reason: "bot_paused" });
-    expect(store.getBot(bot.id)?.pauseReason).toBe("budget");
-    expect(engine.turns).toHaveLength(0);
-  });
-
-  it("drops spend older than a day out of the window, and the budget pause with it", () => {
-    const { store } = boot(scriptedEngine().runTurn);
-    const bot = createBot(store);
-    store.sendMessage({
-      id: NodeCrypto.randomUUID(),
-      roomId: bot.roomId,
-      body: "hi",
-      attended: true,
-    });
-    const [wake] = store.dueWakes(new Date().toISOString());
-    store.queueRun(wake!);
-    store.recordTokens(latestRun(store, bot)!.id, 5000);
-    store.setSpendCaps(bot.id, { dailyTokenCap: 4000, dailyUsdCap: null });
-    const now = Date.now();
-    const at = (hours: number) => new Date(now + hours * 3_600_000).toISOString();
-
-    expect(store.enforceSpendCaps(bot.id, at(23))?.pauseReason).toBe("budget");
-    expect(store.spentToday(bot.id, at(25))).toEqual({ usd: 0, tokens: 0 });
-    expect(store.enforceSpendCaps(bot.id, at(25))).toMatchObject({
-      status: "ready",
-      pauseReason: null,
-    });
   });
 });
 

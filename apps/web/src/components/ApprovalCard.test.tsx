@@ -50,7 +50,6 @@ const pending = (change: PendingApproval["change"]): PendingApproval => ({
   detail: "notes.txt",
   change,
   canAlwaysAllow: false,
-  expiresAt: "2026-11-06T00:05:00.000Z",
 });
 
 const edit = { action: "edit", removed: "old", added: "new", hiddenChars: 0, replaceAll: false };

@@ -133,8 +133,6 @@ const ada: Bot = {
   avatarSeed: 7,
   projectPath: null,
   archivedAt: null,
-  dailyTokenCap: null,
-  dailyUsdCap: null,
   parentBotId: null,
   version: 1,
 };
@@ -247,8 +245,6 @@ it("saves a boxed bot's sites and its opt-in to the subscription", async () => {
     avatarSeed: 7,
     projectPath: null,
     archivedAt: null,
-    dailyTokenCap: null,
-    dailyUsdCap: null,
     parentBotId: null,
     version: 1,
   };
@@ -317,8 +313,6 @@ it("narrows a bot with a browser but no box from any site to its own list", asyn
     avatarSeed: 7,
     projectPath: null,
     archivedAt: null,
-    dailyTokenCap: null,
-    dailyUsdCap: null,
     parentBotId: null,
     version: 1,
   };
@@ -379,8 +373,6 @@ it("offers the subscription only after the automated-access notice was read", as
       avatarSeed: 7,
       projectPath: null,
       archivedAt: null,
-      dailyTokenCap: null,
-      dailyUsdCap: null,
       parentBotId: null,
       version: 1,
     });
@@ -426,8 +418,6 @@ it("warns when editing a bot that's already on Codex", () => {
     avatarSeed: 7,
     projectPath: null,
     archivedAt: null,
-    dailyTokenCap: null,
-    dailyUsdCap: null,
     parentBotId: null,
     version: 1,
   });

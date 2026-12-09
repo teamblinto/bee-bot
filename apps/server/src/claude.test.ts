@@ -495,7 +495,7 @@ describe("a turn", () => {
     expect(box(granted).tools.split(",")).toContain("mcp__connectors");
     expect(box(granted).config.mcpServers.connectors).toEqual({
       type: "http",
-      timeout: 900_000,
+      timeout: 2_147_483_647,
       url: urls.connectors,
       headers: { Authorization: "Bearer ${BEE_RUN_TOKEN}" },
     });
@@ -598,7 +598,7 @@ describe("the run token", () => {
       mcpServers: {
         bee: {
           type: "http",
-          timeout: 900_000,
+          timeout: 2_147_483_647,
           url: permissions.url,
           headers: { Authorization: `Bearer ${permissions.token}` },
         },

@@ -57,26 +57,3 @@ export function awakeTimeout(
   let timer = setTimeout(check, ms);
   return { leftMs, cancel: () => clearTimeout(timer) };
 }
-
-// A live turn means a live process: an engine settles its turn once the process exits. So silence
-// is the only signal left to read, and a tool in flight is never silence.
-export function createWatchdog(clock: AwakeClock, silenceMs: number) {
-  const inFlight = new Set<string>();
-  let lastActivity = clock.awakeNow();
-  const touch = () => {
-    lastActivity = clock.awakeNow();
-  };
-  return {
-    touch,
-    toolStart: (id: string) => {
-      inFlight.add(id);
-      touch();
-    },
-    toolEnd: (id: string) => {
-      inFlight.delete(id);
-      touch();
-    },
-    busy: () => inFlight.size > 0,
-    stalled: () => inFlight.size === 0 && clock.awakeNow() - lastActivity >= silenceMs,
-  };
-}

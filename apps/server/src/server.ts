@@ -175,8 +175,6 @@ type Options = Pick<Bootstrap, "port" | "token" | "dataDir" | "allowedOrigins" |
   // Where Claude Code keeps its transcripts.
   projectsDir?: string | undefined;
   usageRefreshGapMs?: number | undefined;
-  turnTimeoutMs?: number | undefined;
-  approvalTimeoutMs?: number | undefined;
   continuationTtlMs?: number | undefined;
   decide?: Decide | undefined;
   executors?: ReadonlyMap<string, Execute> | undefined;
@@ -298,8 +296,6 @@ export async function startServer({
   gateTimeoutsMs,
   projectsDir = NodePath.join(NodeOS.homedir(), ".claude", "projects"),
   usageRefreshGapMs,
-  turnTimeoutMs,
-  approvalTimeoutMs,
   continuationTtlMs,
   decide,
   executors,
@@ -580,8 +576,6 @@ export async function startServer({
   const approvals = createApprovals({
     store,
     dataDir,
-    timeoutMs: approvalTimeoutMs,
-    clock,
     decide,
     executors: new Map([
       ...browserExecutors(browser),
@@ -600,10 +594,7 @@ export async function startServer({
     },
     hasSurface: () => subscribers.size > 0,
     onSettled: () => supervisor.pump(),
-    onChange: () => {
-      broadcast({ type: "pending-approvals", approvals: approvals.pending() });
-      supervisor.syncClocks();
-    },
+    onChange: () => broadcast({ type: "pending-approvals", approvals: approvals.pending() }),
   });
   const connectorHub = createConnectorHub({
     connectors: store.connectors,
@@ -630,7 +621,6 @@ export async function startServer({
     // Server mode only, so a desktop box comes up as it always has: on the engine's first use.
     prepareBox: serverMode && boxes ? boxes.prepare : undefined,
     permissionsUrl: () => `http://127.0.0.1:${listenPort()}/mcp`,
-    turnTimeoutMs,
     clock,
     boxesReady,
     attended: () => subscribers.size > 0,
@@ -1244,21 +1234,6 @@ export async function startServer({
       case "set-bot-paused": {
         const bot = store.setBotPause(command.botId, command.paused ? "owner" : null);
         return bot ? { status: 200, body: bot } : notFound;
-      }
-      case "raise-bot-cap": {
-        const { botId, dailyTokenCap, dailyUsdCap } = command;
-        const bot = store.getBot(botId);
-        if (!bot) {
-          return notFound;
-        }
-        // Only Claude reports the tokens a turn used.
-        if (dailyTokenCap !== null && bot.engineAccountId !== "claude") {
-          return { status: 400, body: { code: "token_cap_unsupported" } };
-        }
-        store.setSpendCaps(botId, { dailyTokenCap, dailyUsdCap });
-        const capped = store.enforceSpendCaps(botId, new Date().toISOString());
-        supervisor.pump();
-        return { status: 200, body: capped };
       }
       case "send-message": {
         const { messageId: id, roomId, body, replyToId, attachmentIds, mentions } = command;

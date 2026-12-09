@@ -133,7 +133,8 @@ const askSettings = (connectors: boolean) =>
   });
 
 const permissionTool = "mcp__bee__approve";
-const mcpTimeoutMs = 900_000;
+// The CLI documents only a 1000 ms floor; a timer longer than 2^31 - 1 ms overflows and fires at once.
+const mcpTimeoutMs = 2_147_483_647;
 
 // Box mode (M3). No permission tool: anything off the allowlist is refused outright, and the broker
 // sees every call first through the hook. A hook that can't reach it blocks the call.

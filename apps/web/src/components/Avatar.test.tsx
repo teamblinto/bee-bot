@@ -82,8 +82,6 @@ const bot = {
   avatarSeed: 5,
   projectPath: null,
   archivedAt: null,
-  dailyTokenCap: null,
-  dailyUsdCap: null,
   parentBotId: null,
   version: 1,
 } as const;

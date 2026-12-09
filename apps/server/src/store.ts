@@ -36,7 +36,7 @@ import {
 } from "@beebot/contracts";
 import { z } from "zod";
 
-import { capHit, monthStart } from "./admission.ts";
+import { monthStart } from "./admission.ts";
 import { chainAudit, openAudit } from "./audit.ts";
 import { type InboxFile, inboxName, openAttachments } from "./attachments.ts";
 import { openBoxes } from "./boxes.ts";
@@ -1114,6 +1114,17 @@ export const migrations: Array<{
     sql: `DELETE FROM events;
     ALTER TABLE bots ADD COLUMN pause_detail TEXT;`,
   },
+  {
+    name: "no_bot_limits",
+    // Nothing sets these reasons any more, so old rows and events holding them would not parse.
+    sql: `DELETE FROM events;
+    UPDATE bots SET status = 'ready', pause_reason = NULL, pause_detail = NULL
+      WHERE pause_reason = 'budget';
+    UPDATE runs SET reason = NULL WHERE reason IN ('timeout', 'daily_cap');
+    UPDATE approvals SET reason = NULL WHERE reason = 'timeout';
+    ALTER TABLE bots DROP COLUMN daily_token_cap;
+    ALTER TABLE bots DROP COLUMN daily_usd_cap;`,
+  },
 ];
 
 const Migration = z.object({ id: z.number(), name: z.string() });
@@ -1441,8 +1452,7 @@ export function openEventStore(dataDir: string) {
     b.pause_detail AS pauseDetail, r.id AS roomId, b.engine_account_id AS engineAccountId, b.model, b.effort, b.mode, b.access,
     b.boundary, b.manifest, b.control, b.avatar_seed AS avatarSeed, b.project_path AS projectPath,
     b.unattended_lane AS unattendedLane, b.egress_any_site AS egressAnySite,
-    b.archived_at AS archivedAt, b.daily_token_cap AS dailyTokenCap,
-    b.daily_usd_cap AS dailyUsdCap, b.parent_bot_id AS parentBotId, b.version,
+    b.archived_at AS archivedAt, b.parent_bot_id AS parentBotId, b.version,
     (SELECT json_group_array(host) FROM
       (SELECT host FROM bot_egress_hosts WHERE bot_id = b.id ORDER BY host)) AS egressHosts`;
   const selectBots = db.prepare(
@@ -1888,20 +1898,9 @@ export function openEventStore(dataDir: string) {
   const countProgress = db.prepare(
     "UPDATE scopes SET no_progress_runs = CASE WHEN ? THEN 0 ELSE no_progress_runs + 1 END WHERE id = ?",
   );
-  const countRecentRuns = db.prepare(
-    `SELECT COUNT(*) AS count FROM runs
-     WHERE bot_id = ? AND status != 'Refused' AND created_at > ?`,
-  );
   const insertSpend = db.prepare("INSERT INTO spend (run_id, at, cost_usd) VALUES (?, ?, ?)");
   const insertTokens = db.prepare(
     "INSERT INTO spend (run_id, at, cost_usd, tokens) VALUES (?, ?, 0, ?)",
-  );
-  const sumBotSpend = db.prepare(
-    `SELECT COALESCE(SUM(s.cost_usd), 0) AS usd, COALESCE(SUM(s.tokens), 0) AS tokens
-     FROM spend s JOIN runs r ON r.id = s.run_id WHERE r.bot_id = ? AND s.at >= ?`,
-  );
-  const updateSpendCaps = db.prepare(
-    "UPDATE bots SET daily_token_cap = ?, daily_usd_cap = ? WHERE id = ?",
   );
   const sumSpend = db.prepare(
     "SELECT COALESCE(SUM(cost_usd), 0) AS total FROM spend WHERE at >= ?",
@@ -3070,43 +3069,12 @@ export function openEventStore(dataDir: string) {
     }
   }
 
-  const spentToday = (botId: string, now: string) =>
-    z
-      .object({ usd: z.number(), tokens: z.number() })
-      .parse(sumBotSpend.get(botId, new Date(Date.parse(now) - 86_400_000).toISOString()));
-
-  // Whatever clears a pause, a bot still over its cap stays paused for it. Any change of pause
-  // drops the detail, which belongs to the pause that set it.
-  function setPause(
-    botId: string,
-    reason: Bot["pauseReason"],
-    now = new Date().toISOString(),
-    detail: string | null = null,
-  ) {
-    const before = getBot(botId);
-    const overCap = before && capHit(spentToday(botId, now), before);
-    const next = reason ?? (overCap ? "budget" : null);
-    updateBotStatus.run(next ? "paused" : "ready", next, reason ? detail : null, botId);
+  // Any change of pause drops the detail, which belongs to the pause that set it.
+  function setPause(botId: string, reason: Bot["pauseReason"], detail: string | null = null) {
+    updateBotStatus.run(reason ? "paused" : "ready", reason, reason ? detail : null, botId);
     const bot = getBot(botId);
     if (bot) {
       emit({ type: "bot.changed", bot });
-    }
-    return bot;
-  }
-
-  // shortcut: checked as a turn ends, so one turn can overshoot a cap by whatever it spends; cut a
-  // turn off mid-way if that overshoot ever matters.
-  function enforceSpendCaps(botId: string, now: string) {
-    const bot = getBot(botId);
-    if (!bot) {
-      return undefined;
-    }
-    const hit = capHit(spentToday(botId, now), bot);
-    if (hit && bot.status === "ready") {
-      return setPause(botId, "budget");
-    }
-    if (!hit && bot.pauseReason === "budget") {
-      return setPause(botId, null, now);
     }
     return bot;
   }
@@ -4167,7 +4135,6 @@ export function openEventStore(dataDir: string) {
     wakeContext: (wake: Wake, now: string) => {
       const bot = BotRow.parse(selectBot.get(wake.botId));
       const account = EngineAccount.parse(selectAccount.get(bot.engineAccountId));
-      const dayAgo = new Date(Date.parse(now) - 86_400_000).toISOString();
       const input = unackedInput(getScope(wake.scopeId));
       const progress = Progress.parse(selectProgress.get(wake.id, wake.scopeId));
       return {
@@ -4187,8 +4154,7 @@ export function openEventStore(dataDir: string) {
         engine: bot.engineAccountId,
         // As index.ts launches it: a box bot takes its R7 lane, falling back to the account's.
         lane: (bot.boundary === "box" ? laneOfBox(bot) : null) ?? account.lane,
-        botStatus: transaction(() => enforceSpendCaps(wake.botId, now))?.status ?? bot.status,
-        runsInLastDay: Count.parse(countRecentRuns.get(wake.botId, dayAgo)).count,
+        botStatus: bot.status,
         blockedUntil: account.blockedUntil,
         spentThisMonthUsd: spentSince(monthStart(now)),
         ...progress,
@@ -4203,18 +4169,6 @@ export function openEventStore(dataDir: string) {
     recordTokens: (runId: string, tokens: number) => {
       insertTokens.run(runId, new Date().toISOString(), tokens);
     },
-    spentToday,
-    setSpendCaps: (botId: string, caps: Pick<Bot, "dailyTokenCap" | "dailyUsdCap">) =>
-      transaction(() => {
-        updateSpendCaps.run(caps.dailyTokenCap, caps.dailyUsdCap, botId);
-        const bot = getBot(botId);
-        if (bot) {
-          emit({ type: "bot.changed", bot });
-        }
-        return bot;
-      }),
-    enforceSpendCaps: (botId: string, now: string) =>
-      transaction(() => enforceSpendCaps(botId, now)),
     closeWake: (id: string) => {
       markWakeDone.run(id);
     },
@@ -4239,10 +4193,6 @@ export function openEventStore(dataDir: string) {
     // unseen. The session ID is durable before the engine can start.
     claimRun: (id: string, bootId: string, now: string) =>
       transaction((): ClaimedRun | undefined => {
-        const queued = getRun(id);
-        if (queued && enforceSpendCaps(queued.botId, now)?.status === "paused") {
-          return undefined;
-        }
         const row = claim.get(bootId, now, id, now);
         if (!row) {
           return undefined;
@@ -4483,9 +4433,8 @@ export function openEventStore(dataDir: string) {
           });
         }
         if (finished.pauseBot) {
-          setPause(run.botId, finished.pauseBot, now, finished.pauseDetail ?? null);
+          setPause(run.botId, finished.pauseBot, finished.pauseDetail ?? null);
         }
-        enforceSpendCaps(run.botId, now);
       }),
 
     // Mid-turn, a group post routes and spends the round as a final reply does. A DM never routes.

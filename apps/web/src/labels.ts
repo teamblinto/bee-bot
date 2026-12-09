@@ -182,7 +182,6 @@ export function pauseLine(
       "CLAUDE_CONFIG_DIR is set and Bee Bot ignores it, so Claude looks logged out. Run claude auth login, then Resume.",
     browser_session:
       "A site in this bot's browser needs you. Open Browser from the bot menu and take control.",
-    budget: "Paused at its daily limit. Raise it from Needs you to carry on.",
   };
   return (accountId === "codex" ? codexPauseLines[reason] : undefined) ?? lines[reason];
 }
@@ -195,7 +194,6 @@ const reasonLines: Record<RunReason, string> = {
   automated_access:
     "Refused. Nobody was watching, and no API key is saved for this bot's engine on the Usage page.",
   bot_paused: "Refused. This bot is paused. Resume it, then send again.",
-  daily_cap: "Refused. This bot reached its daily run cap.",
   box_limit:
     "Refused. Your other bots' boxes fill every slot you have. A box frees its slot after 15 idle minutes; send again then.",
   budget: "Refused. This month's API key budget is used up. Ask your admin to raise it.",
@@ -205,7 +203,6 @@ const reasonLines: Record<RunReason, string> = {
   limited: "Limited. This retries when the limit clears, unless stopped.",
   // Every pause before a turn runs lands here, not only a login: the pause line names the cause.
   auth_failed: "This bot couldn't start, so it was paused.",
-  timeout: "This turn ran past its time limit. Send again to retry.",
   stopped: "Stopped.",
   server_restarted: "Interrupted. The server restarted during this turn. Nothing was repeated.",
   folder_missing:
@@ -250,9 +247,6 @@ export function answeredLine({ status, reason }: Approval) {
     return "Expired";
   }
   const answer = status === "allowed" ? "Allowed" : "Denied";
-  if (reason === "timeout") {
-    return `${answer} · Timed out`;
-  }
   return reason === "stopped" ? `${answer} · Stopped` : answer;
 }
 
@@ -423,17 +417,6 @@ const integer = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 
 export const formatUsd = (value: number) => usd.format(value);
 export const formatCount = (value: number) => integer.format(Math.round(value));
-
-export const dailyLimitLine = ({
-  dailyTokenCap,
-  dailyUsdCap,
-}: Pick<Bot, "dailyTokenCap" | "dailyUsdCap">) =>
-  [
-    dailyTokenCap !== null && `${formatCount(dailyTokenCap)} tokens`,
-    dailyUsdCap !== null && formatUsd(dailyUsdCap),
-  ]
-    .filter(Boolean)
-    .join(" · ");
 
 function trimmed(value: number) {
   const digits = value >= 100 ? 0 : value >= 10 ? 1 : 2;

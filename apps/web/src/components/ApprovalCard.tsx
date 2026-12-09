@@ -96,7 +96,7 @@ function TimeLeft({ createdAt, expiresAt }: { createdAt: string; expiresAt: stri
   );
 }
 
-function CardHeader({ title, children }: { title: string; children: ReactNode }) {
+function CardHeader({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <div className="flex items-center gap-2">
       <Clock {...iconProps} className="shrink-0 text-waiting-status" />
@@ -148,9 +148,7 @@ export function ApprovalCard({
   const hiddenChars = pending.change?.hiddenChars ?? 0;
   return (
     <article ref={card} aria-label={approvalTitle(name, approval.tool)} className={cardClass}>
-      <CardHeader title={approvalTitle(name, approval.tool)}>
-        <TimeLeft createdAt={approval.createdAt} expiresAt={pending.expiresAt} />
-      </CardHeader>
+      <CardHeader title={approvalTitle(name, approval.tool)} />
       <pre aria-label="Exact request" className={blockClass}>
         {visibleDetail(pending.detail)}
       </pre>

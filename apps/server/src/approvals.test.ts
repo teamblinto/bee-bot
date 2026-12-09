@@ -80,8 +80,6 @@ function connect(port: number) {
 
 type BootOptions = {
   runTurn?: RunTurn;
-  approvalTimeoutMs?: number;
-  turnTimeoutMs?: number;
   mcpKeepaliveMs?: number;
   continuationTtlMs?: number;
   decide?: Decide;
@@ -464,7 +462,6 @@ describe("a tool call", () => {
     const call = mcp(permissions, toolCall("Bash", { command }));
     const card = await nextCard();
     expect(card).toMatchObject({ detail: command, canAlwaysAllow: false });
-    expect(Date.parse(card.expiresAt)).toBeGreaterThan(Date.now());
     expect(store.state().approvals[0]).toMatchObject({
       tool: "Bash",
       status: "pending",
@@ -757,32 +754,6 @@ describe("always allow", () => {
 });
 
 describe("a held call", () => {
-  it("is denied when the timeout passes", async () => {
-    const { startTurn, store, client } = await boot({ approvalTimeoutMs: 30 });
-    const { permissions } = (await startTurn()).turn;
-    const call = mcp(permissions, toolCall("Bash", { command }));
-    expect(await decisionOf(await call)).toMatchObject({ behavior: "deny" });
-    expect(store.state().approvals[0]).toMatchObject({ status: "denied", reason: "timeout" });
-    await vi.waitFor(() => expect(client.cards()).toEqual([]));
-    expect(auditRows()).toEqual([{ tool: "Bash", status: "denied", reason: "timeout" }]);
-  });
-
-  it("spends none of its timeout asleep", async () => {
-    const { startTurn, nextCard, store, power, client } = await boot({ approvalTimeoutMs: 300 });
-    const { permissions } = (await startTurn()).turn;
-    const call = mcp(permissions, toolCall("Bash", { command }));
-    const card = await nextCard();
-    power("suspend");
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    expect(store.state().approvals[0]).toMatchObject({ status: "pending" });
-    const later = Date.parse(client.cards()?.[0]?.expiresAt ?? "");
-    expect(later - Date.parse(card.expiresAt)).toBeGreaterThanOrEqual(300);
-
-    power("resume");
-    expect(await decisionOf(await call)).toMatchObject({ behavior: "deny" });
-    expect(store.state().approvals[0]).toMatchObject({ status: "denied", reason: "timeout" });
-  });
-
   it.each(["stop-bot", "stop-all"] as const)("is denied by %s", async (type) => {
     const { startTurn, nextCard, store, post } = await boot();
     const { turn, bot } = await startTurn();
@@ -862,21 +833,6 @@ describe("a held call", () => {
       status: "expired",
       reason: "server_restarted",
     });
-  });
-});
-
-describe("the turn timer", () => {
-  it("pauses while a card waits and resumes with the time that was left", async () => {
-    const { startTurn, nextCard, decide, store } = await boot({ turnTimeoutMs: 400 });
-    const { turn, bot } = await startTurn();
-    const status = () => store.state().runs.find(({ botId }) => botId === bot.id);
-    const call = mcp(turn.permissions, toolCall("Bash", { command }));
-    const card = await nextCard();
-    await new Promise((resolve) => setTimeout(resolve, 700));
-    expect(status()?.status).toBe("Running");
-    await decide(card, "allow");
-    await call;
-    await vi.waitFor(() => expect(status()?.reason).toBe("timeout"), { timeout: 1000 });
   });
 });
 

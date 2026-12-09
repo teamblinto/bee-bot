@@ -15,10 +15,8 @@ import type { ClaimedRun, EventStore, FinishedRun, Wake } from "./store.ts";
 import type { InboxFile } from "./attachments.ts";
 import type { WindowUpdate } from "./usage.ts";
 import { createWaitEvaluator, type WaitProbes } from "./waits.ts";
-import { type AwakeClock, createAwakeClock, createWatchdog } from "./watchdog.ts";
+import { type AwakeClock, createAwakeClock } from "./watchdog.ts";
 
-const defaultTurnTimeoutMs = 10 * 60_000;
-const defaultSilenceMs = 5 * 60_000;
 const observeMs = 1000;
 const maxIdleMs = 15_000;
 const minBlockMs = 1000;
@@ -38,8 +36,6 @@ type Options = {
   onTurnEnded?: ((accountId: string) => void) | undefined;
   // A usage check can race a turn's token refresh, so a turn waits for it.
   accountHeld?: ((accountId: string) => boolean) | undefined;
-  turnTimeoutMs?: number | undefined;
-  silenceMs?: number | undefined;
   outboxHandlers?: ReadonlyMap<string, Deliver> | undefined;
   clock?: AwakeClock | undefined;
   // Whether a box runtime can run boxes now. Only a box bot may run unattended.
@@ -61,7 +57,7 @@ type Options = {
 };
 
 // A limit or auth failure is a fact about the account, so it holds even if the turn was aborted.
-// A finished reply holds too: a stop or timeout landing after `result` has nothing left to stop.
+// A finished reply holds too: a stop landing after `result` has nothing left to stop.
 function finishedRun(
   outcome: TurnOutcome,
   abortReason: unknown,
@@ -106,9 +102,7 @@ function finishedRun(
   if (abortReason === "stop") {
     return { status: "Cancelled", reason: "stopped" };
   }
-  return abortReason === "timeout"
-    ? { status: "Failed", reason: "timeout" }
-    : { status: "Failed", reason: "engine_failed" };
+  return { status: "Failed", reason: "engine_failed" };
 }
 
 // Everything else a run emits flushes first, so a client sees the turn in the order it happened.
@@ -145,8 +139,6 @@ export function createSupervisor({
   onRateLimit,
   onTurnEnded,
   accountHeld,
-  turnTimeoutMs = defaultTurnTimeoutMs,
-  silenceMs = defaultSilenceMs,
   outboxHandlers = new Map(),
   clock = createAwakeClock(),
   boxesReady = () => false,
@@ -166,9 +158,6 @@ export function createSupervisor({
     {
       controller: AbortController;
       ended: Promise<void>;
-      pauseClock: () => void;
-      resumeClock: () => void;
-      watchdog: ReturnType<typeof createWatchdog>;
       parked?: boolean;
       steer: () => void;
       // Files the turn shared, for its reply.
@@ -299,36 +288,8 @@ export function createSupervisor({
         onDelta(run.id, text);
       }
     });
-    const watchdog = createWatchdog(clock, silenceMs);
+    const inFlight = new Set<string>();
     const effects = new Map<string, string>();
-    // Awake time only: a timer that fires on wake re-arms for whatever the sleep didn't use.
-    let usedMs = 0;
-    let since: number | undefined;
-    let timeout: NodeJS.Timeout | undefined;
-    const used = () => usedMs + (since === undefined ? 0 : clock.awakeNow() - since);
-    const arm = () => {
-      clearTimeout(timeout);
-      const leftMs = turnTimeoutMs - used();
-      if (leftMs <= 0) {
-        controller.abort("timeout");
-      } else {
-        timeout = setTimeout(arm, leftMs);
-      }
-    };
-    const resumeClock = () => {
-      if (since === undefined) {
-        since = clock.awakeNow();
-        arm();
-      }
-    };
-    const pauseClock = () => {
-      if (since !== undefined) {
-        clearTimeout(timeout);
-        usedMs = used();
-        since = undefined;
-      }
-    };
-    resumeClock();
     const recordEffect = (tool: ToolStart) => {
       try {
         const { id } = store.effects.recordEffect({
@@ -359,7 +320,7 @@ export function createSupervisor({
     let steering = false;
     const steerTurn = () => {
       const live = !controller.signal.aborted && !turns.get(run.id)?.parked;
-      const send = steering || !live || watchdog.busy() ? undefined : steer;
+      const send = steering || !live || inFlight.size > 0 ? undefined : steer;
       const input = send && store.steerInput(run.id);
       if (!send || !input) {
         return;
@@ -383,13 +344,10 @@ export function createSupervisor({
         resume,
         launch: run.launch,
         signal: controller.signal,
-        onDelta: (text) => {
-          watchdog.touch();
-          deltas.add(text);
-        },
+        onDelta: (text) => deltas.add(text),
         onToolStart: (tool) => {
           deltas.flush();
-          watchdog.toolStart(tool.id);
+          inFlight.add(tool.id);
           const known = tools.get(tool.id);
           tools.set(tool.id, {
             name: tool.name,
@@ -413,7 +371,7 @@ export function createSupervisor({
         },
         onToolEnd: (id, failed, cutOff = false) => {
           deltas.flush();
-          watchdog.toolEnd(id);
+          inFlight.delete(id);
           settleEffect(id, failed, cutOff);
           const known = tools.get(id);
           if (known) {
@@ -425,7 +383,6 @@ export function createSupervisor({
         },
         onThinking: (state) => {
           deltas.flush();
-          watchdog.touch();
           if (shown) {
             onThinking(run.id, state);
           }
@@ -499,7 +456,6 @@ export function createSupervisor({
       })
       .then((outcome) => {
         deltas.flush();
-        pauseClock();
         const { parked = false, shared = [] } = turns.get(run.id) ?? {};
         turns.delete(run.id);
         approvals.closeRun(run.id);
@@ -532,9 +488,6 @@ export function createSupervisor({
     turns.set(run.id, {
       controller,
       ended,
-      pauseClock,
-      resumeClock,
-      watchdog,
       steer: steerTurn,
       shared: [],
     });
@@ -632,32 +585,9 @@ export function createSupervisor({
     }
   }
 
-  // A turn waiting on the owner isn't using its time.
-  function syncClocks() {
-    for (const [runId, { pauseClock, resumeClock }] of turns) {
-      if (approvals.isHolding(runId)) {
-        pauseClock();
-      } else {
-        resumeClock();
-      }
-    }
-  }
-
-  // A turn waiting on the owner isn't silent either.
-  function watch() {
-    for (const [runId, { watchdog, controller }] of turns) {
-      if (approvals.isHolding(runId)) {
-        watchdog.touch();
-      } else if (watchdog.stalled()) {
-        controller.abort("timeout");
-      }
-    }
-  }
-
   // The awake clock reads a gap over 15 s as sleep, so it is observed more often than that.
   const observer = setInterval(() => {
     clock.observe();
-    watch();
     for (const [runId, { steer }] of turns) {
       try {
         steer();
@@ -671,7 +601,6 @@ export function createSupervisor({
   return {
     pump,
     stopBot,
-    syncClocks,
     // Every chain ends here: parked runs and active tasks too, so nothing wakes back up after. Tasks
     // go first, or a run's end would open the next queued one. A standing goal waits on.
     stopAll: () => {

@@ -24,9 +24,7 @@ import { workingFolder } from "./engine.ts";
 import { pathPolicy } from "./pathPolicy.ts";
 import { refusedText } from "./policy.ts";
 import type { EventStore } from "./store.ts";
-import { type AwakeClock, awakeTimeout, createAwakeClock } from "./watchdog.ts";
 
-const defaultTimeoutMs = 5 * 60_000;
 const defaultContinuationTtlMs = 30 * 60_000;
 const maxResultChars = 4000;
 const maxPreviewChars = 20_000;
@@ -282,7 +280,6 @@ type HeldCall = PendingApproval & {
   botId: string;
   tool: ApprovalTool;
   digest: string;
-  timer: ReturnType<typeof awakeTimeout>;
   resolve: (decision: Decision) => void;
   updatedInput: Record<string, unknown>;
 };
@@ -299,8 +296,6 @@ type Options = {
   store: EventStore;
   dataDir: string;
   onChange: () => void;
-  timeoutMs?: number | undefined;
-  clock?: AwakeClock | undefined;
   decide?: Decide | undefined;
   executors?: ReadonlyMap<string, Execute> | undefined;
   // Whether a person could see a card right now.
@@ -317,8 +312,6 @@ export function createApprovals({
   store,
   dataDir,
   onChange,
-  timeoutMs = defaultTimeoutMs,
-  clock = createAwakeClock(),
   decide = policyDecide,
   executors = new Map(),
   hasSurface = () => false,
@@ -486,7 +479,6 @@ export function createApprovals({
   // released as allowed unless the decision is on record.
   function settle(call: HeldCall, status: "allowed" | "denied", reason: Approval["reason"]) {
     held.delete(call.id);
-    call.timer.cancel();
     let recorded = true;
     try {
       store.closeApproval(call.id, status, reason);
@@ -510,26 +502,13 @@ export function createApprovals({
     const digest = inputDigest(tool, input);
     const { id } = store.openApproval({ runId: run.id, botId: run.botId, tool, digest });
     return new Promise<Decision>((resolve) => {
-      // Stored, not derived per read: Date.now() and the awake clock are sampled apart, so a
-      // fresh reading drifts by a millisecond. It moves only when a sleep re-arms the timer.
-      const deadline = (leftMs: number) => new Date(Date.now() + leftMs).toISOString();
       const call: HeldCall = {
         ...fields,
         id,
-        expiresAt: deadline(timeoutMs),
         runId: run.id,
         botId: run.botId,
         tool,
         digest,
-        timer: awakeTimeout(
-          clock,
-          timeoutMs,
-          () => settle(call, "denied", "timeout"),
-          () => {
-            call.expiresAt = deadline(call.timer.leftMs());
-            onChange();
-          },
-        ),
         resolve,
         updatedInput: input,
       };
@@ -712,20 +691,16 @@ export function createApprovals({
     },
 
     pending: (): PendingApproval[] =>
-      [...held.values()].map(({ id, detail, change, canAlwaysAllow, expiresAt }) => ({
+      [...held.values()].map(({ id, detail, change, canAlwaysAllow }) => ({
         id,
         detail,
         change,
         canAlwaysAllow,
-        expiresAt,
       })),
-
-    isHolding: (runId: string) => [...held.values()].some((call) => call.runId === runId),
 
     // Rows stay pending for the next boot to expire: the call only ended because we did.
     close: () => {
       for (const call of held.values()) {
-        call.timer.cancel();
         call.resolve(notApproved);
       }
       held.clear();

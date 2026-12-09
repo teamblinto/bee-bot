@@ -256,8 +256,6 @@ const bot = (model: string, effort: Bot["effort"] = null): Bot => ({
   avatarSeed: 7,
   projectPath: null,
   archivedAt: null,
-  dailyTokenCap: null,
-  dailyUsdCap: null,
   parentBotId: null,
   version: 1,
 });

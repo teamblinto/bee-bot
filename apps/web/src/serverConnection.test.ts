@@ -43,8 +43,6 @@ const bot: Bot = {
   avatarSeed: 7,
   projectPath: null,
   archivedAt: null,
-  dailyTokenCap: null,
-  dailyUsdCap: null,
   parentBotId: null,
   version: 1,
 };
@@ -99,7 +97,6 @@ const pending = (id: string): PendingApproval => ({
   detail: "ls",
   change: null,
   canAlwaysAllow: false,
-  expiresAt: "later",
 });
 
 const memory = (id: string, status: MemoryItem["status"]): MemoryItem => ({

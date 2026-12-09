@@ -1,6 +1,5 @@
 import type {
   Approval,
-  Bot,
   ChatState,
   Continuation,
   MemoryItem,
@@ -15,7 +14,6 @@ export type WaitingItem = { id: string; botId: string; createdAt: string } & (
   | { kind: "approval"; approval: Approval }
   | { kind: "continuation"; continuation: Continuation }
   | { kind: "routine"; routine: Routine; firing: RoutineFiring }
-  | { kind: "budget"; bot: Bot }
   | { kind: "team_request"; request: TeamRequest }
 );
 
@@ -51,15 +49,6 @@ export function waitingItems(chat: ChatState): WaitingItem[] {
         firing,
       })),
     ),
-    ...bots
-      .filter(({ pauseReason }) => pauseReason === "budget")
-      .map((bot) => ({
-        kind: "budget" as const,
-        id: `budget:${bot.id}`,
-        botId: bot.id,
-        createdAt: chat.runs.find(({ botId }) => botId === bot.id)?.endedAt ?? "",
-        bot,
-      })),
     ...chat.teamRequests.map((request) => ({
       kind: "team_request" as const,
       id: request.id,
@@ -91,9 +80,6 @@ export function waitingKind(item: WaitingItem) {
   }
   if (item.kind === "continuation") {
     return item.continuation.kind === "hand_off" ? "Hand-off" : "Continuation";
-  }
-  if (item.kind === "budget") {
-    return "Daily limit";
   }
   if (item.kind === "team_request") {
     return teamRequestKinds[item.request.kind];

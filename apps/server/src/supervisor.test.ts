@@ -119,7 +119,7 @@ function postCommand(port: number, command: Command) {
 
 async function boot(
   runTurn: RunTurn = scriptedEngine().runTurn,
-  options: { attended?: boolean; turnTimeoutMs?: number; boxes?: boolean } = {},
+  options: { attended?: boolean; boxes?: boolean } = {},
 ) {
   const store = openEventStore(dataDir);
   const server = await startServer({
@@ -130,7 +130,6 @@ async function boot(
     store,
     probeEngine,
     runTurn,
-    turnTimeoutMs: options.turnTimeoutMs,
     box: options.boxes
       ? { runtime: createFakeBoxRuntime(), layout: boxLayout(dataDir) }
       : undefined,
@@ -502,17 +501,7 @@ describe("outcomes", () => {
     expect(blockedFor).toBeLessThanOrEqual(24 * 60 * 60_000);
   });
 
-  it("fails a turn that outlives its timeout", async () => {
-    const engine = scriptedEngine();
-    const { store, createBot, send } = await boot(engine.runTurn, { turnTimeoutMs: 20 });
-    const bot = await createBot();
-    await send(bot, "hello");
-    await expectStatus(store, bot, "Failed");
-    expect(run(store, bot)?.reason).toBe("timeout");
-    expect(ackedSeq()).toBe(0);
-  });
-
-  it("keeps a reply that finished just before a stop or a timeout", async () => {
+  it("keeps a reply that finished just before a stop", async () => {
     const stopped = scriptedEngine({ kind: "completed", text: "made it" });
     const { store, command, createBot, send } = await boot(stopped.runTurn);
     const bot = await createBot();
@@ -524,15 +513,6 @@ describe("outcomes", () => {
     expect(store.state().messages.map(({ body }) => body)).toEqual(["hello", "more", "made it"]);
     expect(pendingWakes()).toBe(0);
     expect(stopped.turns).toHaveLength(1);
-  });
-
-  it("keeps a reply that finished just before the turn timed out", async () => {
-    const engine = scriptedEngine({ kind: "completed", text: "made it" });
-    const { store, createBot, send } = await boot(engine.runTurn, { turnTimeoutMs: 20 });
-    const bot = await createBot();
-    await send(bot, "hello");
-    await expectStatus(store, bot, "Completed");
-    expect(store.state().messages.at(-1)?.body).toBe("made it");
   });
 
   it("cancels on stop and drops the pending follow-up", async () => {
