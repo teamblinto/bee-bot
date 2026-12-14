@@ -12,7 +12,7 @@
   --color-hover: rgb(26 26 26 / 0.1);
   --color-card: #ffffff;
   --color-message: #f5f5f7;
-  --color-code: #f5f5f7;
+  --color-code-block: #f5f5f7;
   --color-overlay: #ffffff;
   --color-disabled: #e8e8ed;
   --color-inverse: #1a1a1a;
@@ -110,7 +110,7 @@
   --color-hover: rgb(255 255 255 / 0.08);
   --color-card: #262626;
   --color-message: #212121;
-  --color-code: #212121;
+  --color-code-block: #212121;
   --color-overlay: #262626;
   --color-disabled: #363636;
   --color-inverse: #f5f5f7;
@@ -564,7 +564,7 @@
     overflow: hidden;
     border: 1px solid var(--color-edge);
     border-radius: var(--radius-row);
-    background-color: var(--color-code);
+    background-color: var(--color-code-block);
   }
 
   .markdown pre {

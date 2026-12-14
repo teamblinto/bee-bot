@@ -135,7 +135,7 @@ export function SkillsPanel({
             read. Read its SKILL.md before you turn it on. Scripts still ask you before they run, as
             your Access setting says.
           </p>
-          <pre className="rounded-card border border-edge-subtle bg-code p-3 font-mono text-code wrap-anywhere whitespace-pre-wrap">
+          <pre className="rounded-card border border-edge-subtle bg-code-block p-3 font-mono text-code wrap-anywhere whitespace-pre-wrap">
             {review.text}
           </pre>
           {alert}
