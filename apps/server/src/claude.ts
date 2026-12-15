@@ -856,14 +856,15 @@ export async function writeMcpConfig(path: string, url: string, token: string, c
   await (await NodeFS.open(path, "wx", 0o600)).close();
   if (process.platform === "win32") {
     const grant = `*${await currentUserSid()}:F`;
-    // icacls copies a file's inherited entries in as explicit ones on its first edit, so
-    // `/inheritance:r` alone leaves them. Each listed principal is removed by name instead.
+    // `/inheritance:r` drops the inherited entries but leaves explicit ones, which a file gets where
+    // its folder passes none down, so those are removed by name. Inherited ones are never named:
+    // icacls fails on the entry of a deleted account (1332).
     const { stdout } = await execFile("icacls", [path], { windowsHide: true });
     const listed = stdout
       .replace(path, "")
       .split(/\r?\n/)
       .map((line) => line.trim())
-      .filter((line) => line.includes(":("))
+      .filter((line) => line.includes(":(") && !line.includes(":(I)"))
       .map((line) => line.slice(0, line.indexOf(":(")));
     const remove = listed.length > 0 ? ["/remove:g", ...listed] : [];
     await execFile("icacls", [path, "/inheritance:r", ...remove, "/grant:r", grant], {

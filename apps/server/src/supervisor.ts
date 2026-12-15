@@ -450,8 +450,11 @@ export function createSupervisor({
     })();
     const ended = turn
       .catch((error: unknown): TurnOutcome => {
-        // Engine errors can quote the prompt, so only the kind of error is logged.
-        console.error(`beebotd: turn ${run.id} threw ${(error as Error)?.name}`);
+        // Engine errors can quote the prompt, so only the kind of error and its code are logged.
+        const { name, code } = (error ?? {}) as Partial<NodeJS.ErrnoException>;
+        console.error(
+          `beebotd: turn ${run.id} threw ${name}${code === undefined ? "" : ` ${code}`}`,
+        );
         return { kind: "failed" };
       })
       .then((outcome) => {

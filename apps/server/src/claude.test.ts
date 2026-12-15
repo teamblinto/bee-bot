@@ -630,6 +630,33 @@ describe("the run token", () => {
       expect(NodeFS.statSync(NodePath.dirname(path)).mode & 0o777).toBe(0o700);
     }
   });
+
+  it.runIf(process.platform === "win32")(
+    "is owner-only in a folder that still grants a deleted account",
+    async () => {
+      const dir = NodePath.join(dataDir, "runtime");
+      NodeFS.mkdirSync(dir);
+      // icacls can't add an account that doesn't exist, so .NET does.
+      const script = [
+        "$acl = [IO.Directory]::GetAccessControl($env:ACL_DIR, 'Access')",
+        "$sid = [Security.Principal.SecurityIdentifier]'S-1-5-21-1-2-3-1002'",
+        "$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'ReadAndExecute', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))",
+        "[IO.Directory]::SetAccessControl($env:ACL_DIR, $acl)",
+      ].join("; ");
+      NodeChildProcess.execFileSync("powershell", ["-NoProfile", "-Command", script], {
+        env: { ...process.env, ACL_DIR: dir },
+      });
+      expect(NodeChildProcess.execFileSync("icacls", [dir], { encoding: "utf8" })).toContain(
+        "S-1-5-21-1-2-3-1002",
+      );
+
+      const path = NodePath.join(dir, "orphan.json");
+      await writeMcpConfig(path, permissions.url, permissions.token);
+      const acl = NodeChildProcess.execFileSync("icacls", [path], { encoding: "utf8" });
+      expect(acl.split("\n").filter((line) => line.includes(":("))).toHaveLength(1);
+      expect(NodeFS.readFileSync(path, "utf8")).toContain(permissions.token);
+    },
+  );
 });
 
 describe("outcomes", () => {
