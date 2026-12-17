@@ -717,9 +717,21 @@ describe("the credential gate", () => {
   }, 15_000);
 
   it("fails closed when the gate times out, and kills the child", async () => {
-    const { outcome, delivered } = turn("gate-silent");
-    expect(await outcome).toEqual({ kind: "auth_failed", pauseReason: "cli_failed" });
-    expect(delivered()).toBe(0);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      clock = createAwakeClock();
+      const { outcome, delivered } = turn("gate-silent");
+      await vi.waitFor(() => expect(spawns()).toHaveLength(1), { timeout: 5000 });
+      // Observed as the supervisor does, or the clock reads the wait as sleep.
+      for (let passed = 0; passed < 40_000; passed += 10_000) {
+        await vi.advanceTimersByTimeAsync(10_000);
+        clock.observe();
+      }
+      expect(await outcome).toEqual({ kind: "auth_failed", pauseReason: "cli_failed" });
+      expect(delivered()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
     await vi.waitFor(() => expect(isAlive(spawns()[0]?.pid ?? 0)).toBe(false));
   }, 15_000);
 
@@ -733,7 +745,9 @@ describe("the credential gate", () => {
       clock.suspend();
       await vi.advanceTimersByTimeAsync(60_000);
       clock.resume();
-      await vi.advanceTimersByTimeAsync(4000);
+      await vi.advanceTimersByTimeAsync(14_000);
+      clock.observe();
+      await vi.advanceTimersByTimeAsync(14_000);
       controller.abort("stop");
       expect(await outcome).toEqual({ kind: "failed" });
     } finally {
@@ -1047,6 +1061,23 @@ describe("the engine probe", () => {
       cliFound: true,
     });
   });
+
+  it("asks again before it calls a CLI broken", async () => {
+    expect(await probeEngine(fakeCommand("broken-once"), dataDir, "subscription")).toMatchObject({
+      version: "2.1.318",
+      pauseReason: null,
+    });
+  });
+
+  it("doesn't pause on a CLI that is only slow", async () => {
+    expect(await probeEngine(fakeCommand("version-hangs"), dataDir, "subscription")).toEqual({
+      cliFound: true,
+      version: null,
+      auth: "unknown",
+      email: null,
+      pauseReason: null,
+    });
+  }, 15_000);
 
   it("names the cleared config dir", async () => {
     plantEnv("CLAUDE_CONFIG_DIR", "somewhere");

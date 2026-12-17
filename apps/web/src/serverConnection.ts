@@ -5,6 +5,7 @@ import {
   type Bot,
   type BoxAvailability,
   type ChatState,
+  type ClaudeUpdate,
   type ClientMessage,
   type Command,
   EngineStatus,
@@ -58,6 +59,7 @@ export type ConnectionState = {
   hostControl: HostControlAvailability | undefined;
   engine: EngineStatus | undefined;
   engineChecking: boolean;
+  claudeUpdate: ClaudeUpdate;
   // Last bot message read, by bot ID. Mirrors localStorage.
   lastSeen: Record<string, string>;
   commandError: string | undefined;
@@ -331,6 +333,8 @@ export function applyServerMessage(state: ConnectionState, message: ServerMessag
       return { ...state, boxAvailability: message.availability };
     case "host-control":
       return { ...state, hostControl: message.availability };
+    case "claude-update":
+      return { ...state, claudeUpdate: message.update };
     case "thumbnail":
       return { ...state, thumbnails: { ...state.thumbnails, [message.botId]: message.data } };
     case "wall":
@@ -437,6 +441,7 @@ let state: ConnectionState = {
   hostControl: undefined,
   engine: undefined,
   engineChecking: false,
+  claudeUpdate: { status: "idle" },
   lastSeen: readLastSeen(),
   commandError: undefined,
   thumbnails: {},
@@ -634,13 +639,20 @@ export async function refreshLimits() {
   }
 }
 
+// An update ended during a check, so what that check finds may be about the old CLI.
+let engineReplaced = false;
+
 // Each call re-probes the CLI on the server, which can take seconds, so calls never overlap.
 export async function checkEngine() {
   if (state.engineChecking) {
     return;
   }
   setState({ ...state, engineChecking: true });
-  const engine = await fetchEngine();
+  let engine: EngineStatus | undefined;
+  do {
+    engineReplaced = false;
+    engine = await fetchEngine();
+  } while (engineReplaced);
   setState({ ...state, engine, engineChecking: false });
 }
 
@@ -693,7 +705,12 @@ export async function connect() {
         void new Notification("Bee Bot", { body, silent: true });
       }
     }
+    const wasUpdating = state.claudeUpdate.status === "updating";
     setState(applyServerMessage(state, message));
+    if (wasUpdating && state.claudeUpdate.status === "done") {
+      engineReplaced = true;
+      void checkEngine();
+    }
   };
   socket.onclose = reconnect;
 }
@@ -706,6 +723,7 @@ const errorSentences: Record<string, string> = {
   boxes_unsupported: "This server can't run boxes.",
   host_control_unavailable: "Bots can't use this computer right now.",
   host_consent_required: "Agree to let this bot use your PC first.",
+  claude_update_unavailable: "Claude Code can't be updated from here.",
   no_setup_command: "There's no install command for this computer. Get Podman from podman.io.",
   no_terminal: "Bee Bot couldn't open a terminal. Copy the command and run it in your terminal.",
   terminal_failed: "The terminal didn't open. Copy the command and run it in your terminal.",

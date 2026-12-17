@@ -118,6 +118,7 @@ describe("server mode", () => {
     expect(frame.status).toBe(409);
     const setup = await command(base, { type: "open-setup-terminal", step: "claude-install" });
     expect(setup.status).toBe(409);
+    expect((await command(base, { type: "update-claude" })).status).toBe(409);
   });
 
   it("never starts a bot left on the host, even with the owner watching", async () => {

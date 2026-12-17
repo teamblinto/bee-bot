@@ -18,9 +18,12 @@ import { remainingPercent } from "../usageLimits";
 import { Tooltip } from "./Tooltip";
 import { iconProps, switchClass, SystemTheme } from "./ui";
 
-function statusLine({ status, engine }: ConnectionState) {
+function statusLine({ status, engine, claudeUpdate }: ConnectionState) {
   if (status === "connecting") {
     return { Icon: LoaderCircle, text: connectionLines.connecting, tone: "busy" } as const;
+  }
+  if (status === "connected" && claudeUpdate.status === "updating") {
+    return { Icon: LoaderCircle, text: "Updating Claude Code…", tone: "busy" } as const;
   }
   const problem =
     status === "connected" ? engine && engineFix(engine)?.label : connectionLines[status];
@@ -30,7 +33,12 @@ function statusLine({ status, engine }: ConnectionState) {
   if (engine?.auth === "unknown") {
     return { Icon: CircleDashed, text: "Claude login not checked", tone: "neutral" } as const;
   }
-  return { Icon: CircleCheck, text: engine ? "Claude ready" : "Connected", tone: "ok" } as const;
+  const updated =
+    claudeUpdate.status === "done" && claudeUpdate.changed && claudeUpdate.version
+      ? ` · updated to ${claudeUpdate.version}`
+      : "";
+  const text = engine ? `Claude ready${updated}` : "Connected";
+  return { Icon: CircleCheck, text, tone: "ok" } as const;
 }
 
 const iconTones = {

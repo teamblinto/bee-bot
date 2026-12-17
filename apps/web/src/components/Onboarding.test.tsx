@@ -69,12 +69,14 @@ async function show(
   engine: EngineStatus,
   boxAvailability: BoxAvailability = ready,
   usageData: boolean | null = false,
+  claudeUpdate: ConnectionState["claudeUpdate"] = { status: "idle" },
 ) {
   const initial = getConnectionState();
   const state: ConnectionState = {
     ...initial,
     status: "connected",
     engine,
+    claudeUpdate,
     boxAvailability,
     chat: { ...initial.chat, usageData, vault: { apiKeys: ["claude"] } },
   };
@@ -109,6 +111,30 @@ it("shows a refused terminal window, keeping the command to copy", async () => {
   expect(postCommand).toHaveBeenCalledWith({ type: "open-setup-terminal", step: "claude-login" });
   expect(host.querySelector('[role="alert"]')?.textContent).toBe("No terminal found.");
   expect(host.textContent).toContain("claude auth login");
+});
+
+it("updates a Claude Code that doesn't start in the background, and never holds up setup", async () => {
+  const failed: EngineStatus = {
+    ...healthy,
+    version: null,
+    auth: "unknown",
+    email: null,
+    pauseReason: "cli_failed",
+  };
+  await show(failed);
+  await act(async () => button("Update")?.click());
+  expect(postCommand).toHaveBeenCalledWith({ type: "update-claude" });
+  expect(host.textContent).not.toContain("Finish in the terminal window");
+
+  await show(failed, ready, false, { status: "updating" });
+  expect(host.textContent).toContain("Updating in the background");
+  expect(button("Update")).toBeUndefined();
+
+  await show(failed, ready, false, { status: "failed", detail: "Error: EPERM" });
+  expect(host.textContent).toContain("Error: EPERM");
+  expect(button("Try again")).toBeDefined();
+  act(() => button("Skip for now")?.click());
+  expect(host.textContent).toContain("Create your first bot");
 });
 
 it("offers to install Podman when it's missing", async () => {

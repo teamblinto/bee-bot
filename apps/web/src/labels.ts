@@ -6,6 +6,7 @@ import {
   type ApprovalChange,
   type ApprovalTool,
   type Bot,
+  type ClaudeUpdate,
   type EngineAccount,
   type EngineLane,
   type EngineStatus,
@@ -93,7 +94,7 @@ export function engineFix(engine: EngineStatus, host?: HostPlatform) {
   if (engine.pauseReason === "cli_failed") {
     return {
       label: "Claude Code didn't start",
-      text: "Bee Bot found Claude Code, but it didn't answer. Update it from a terminal, then check again.",
+      text: "Bee Bot found Claude Code, but it didn't answer. Update it here or from a terminal.",
       command: host && setupCommand(host, "claude-update"),
     };
   }
@@ -184,6 +185,19 @@ export function pauseLine(
       "A site in this bot's browser needs you. Open Browser from the bot menu and take control.",
   };
   return (accountId === "codex" ? codexPauseLines[reason] : undefined) ?? lines[reason];
+}
+
+// What replaces a `cli_failed` pause's line once the owner asked for an update.
+export function claudeUpdateLine(update: ClaudeUpdate) {
+  if (update.status === "updating") {
+    return "Updating Claude Code in the background. This bot resumes when it's done.";
+  }
+  if (update.status === "failed") {
+    return "Claude Code couldn't be updated. Try again, or run claude update in a terminal.";
+  }
+  return update.status === "done" && !update.changed
+    ? "Claude Code didn't start, and updating didn't install a newer version. Resume to try again."
+    : undefined;
 }
 
 const reasonLines: Record<RunReason, string> = {

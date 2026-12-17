@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-import { getConnectionState } from "../serverConnection";
+import { type ConnectionState, getConnectionState } from "../serverConnection";
 import { SidebarFooter } from "./SidebarFooter";
 
 const { sendCommand } = vi.hoisted(() => ({ sendCommand: vi.fn() }));
@@ -94,6 +94,40 @@ it.each([
     ),
   );
   expect(host.querySelector('[role="status"]')?.textContent).toBe(line);
+});
+
+it("shows a Claude update in place of the problem it fixes, then the new version", async () => {
+  const broken = {
+    cliFound: true,
+    version: null,
+    auth: "unknown",
+    email: null,
+    pauseReason: "cli_failed",
+  } as const;
+  const line = async (state: Partial<ConnectionState>) => {
+    const connection = { ...getConnectionState(), status: "connected", ...state } as const;
+    await act(async () =>
+      root.render(
+        <SidebarFooter
+          connection={connection}
+          settingsOpen={false}
+          onUsage={() => {}}
+          onSettings={() => {}}
+        />,
+      ),
+    );
+    return host.querySelector('[role="status"]')?.textContent;
+  };
+  expect(await line({ engine: broken })).toBe("Claude Code didn't start");
+  expect(await line({ engine: broken, claudeUpdate: { status: "updating" } })).toBe(
+    "Updating Claude Code…",
+  );
+  expect(
+    await line({
+      engine: { ...broken, version: "2.2.0", auth: "authenticated", pauseReason: null },
+      claudeUpdate: { status: "done", version: "2.2.0", changed: true },
+    }),
+  ).toBe("Claude ready · updated to 2.2.0");
 });
 
 it("turns usage data on and off from its switch", async () => {

@@ -158,6 +158,7 @@ const state = (seq: number, chat: Partial<ChatState> = {}): ConnectionState => (
   pending: [],
   engine: undefined,
   engineChecking: false,
+  claudeUpdate: { status: "idle" },
   lastSeen: {},
   commandError: undefined,
   thumbnails: {},

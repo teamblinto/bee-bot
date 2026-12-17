@@ -16,13 +16,21 @@ import {
   Pencil,
   Play,
   Plug,
+  LoaderCircle,
   ShieldAlert,
   Sparkles,
   Square,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
-import { boxLoginLine, connectionLines, folderName, pauseLine, runLine } from "../labels";
+import {
+  boxLoginLine,
+  claudeUpdateLine,
+  connectionLines,
+  folderName,
+  pauseLine,
+  runLine,
+} from "../labels";
 import {
   type ConnectionState,
   isActive,
@@ -243,10 +251,16 @@ export function ChatView({
       ? boxLoginLine(bot.pauseReason, bot.engineAccountId, account?.lane)
       : undefined;
   const box = bot.boundary === "box";
+  const canUpdate = bot.pauseReason === "cli_failed" && !box && bot.engineAccountId === "claude";
+  const { claudeUpdate } = connection;
+  const updating = canUpdate && claudeUpdate.status === "updating";
+  const updateFailed = canUpdate && claudeUpdate.status === "failed";
   const pauseNotice =
     boxLogin ??
+    (canUpdate ? claudeUpdateLine(claudeUpdate) : undefined) ??
     (bot.pauseReason && pauseLine(bot.pauseReason, bot.engineAccountId, account?.lane, box));
-  const canUpdate = bot.pauseReason === "cli_failed" && !box && bot.engineAccountId === "claude";
+  const pauseDetail =
+    (claudeUpdate.status === "failed" && updateFailed && claudeUpdate.detail) || bot.pauseDetail;
   const notices = [
     status !== "connected" && connectionLines[status],
     pauseNotice,
@@ -368,26 +382,31 @@ export function ChatView({
                 key={notice}
                 className="mb-2 flex items-center gap-2 rounded-card border border-edge-subtle bg-sidebar py-2 pr-2 pl-3"
               >
-                <Info {...iconProps} className="shrink-0 text-ink-secondary" />
+                {notice === pauseNotice && updating ? (
+                  <LoaderCircle
+                    {...iconProps}
+                    className="shrink-0 text-ink-secondary motion-safe:animate-spin"
+                  />
+                ) : (
+                  <Info {...iconProps} className="shrink-0 text-ink-secondary" />
+                )}
                 <div className="min-w-0 flex-1 py-1">
                   <p>{notice}</p>
-                  {notice === pauseNotice && bot.pauseDetail && (
+                  {notice === pauseNotice && !updating && pauseDetail && (
                     <p className="mt-1 text-body-s wrap-anywhere text-ink-secondary">
                       {bot.engineAccountId === "codex" ? "Codex" : "Claude Code"} said:{" "}
-                      {bot.pauseDetail}
+                      {pauseDetail}
                     </p>
                   )}
                 </div>
-                {notice === pauseNotice && canUpdate && (
+                {notice === pauseNotice && canUpdate && !updating && (
                   <button
                     type="button"
                     className="button button-sm button-outline shrink-0"
                     disabled={!connected}
-                    onClick={() =>
-                      void sendCommand({ type: "open-setup-terminal", step: "claude-update" })
-                    }
+                    onClick={() => void sendCommand({ type: "update-claude" })}
                   >
-                    Update Claude Code
+                    {updateFailed ? "Try again" : "Update Claude Code"}
                   </button>
                 )}
                 {notice === boxLogin && (

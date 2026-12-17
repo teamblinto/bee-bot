@@ -234,6 +234,13 @@ const scenarios = {
   "api-key-status": { auth: { ...loggedIn, apiKeySource: "ANTHROPIC_API_KEY" } },
   "console-status": { auth: { ...loggedIn, authMethod: "console", ...consoleKey } },
   broken: { broken: true },
+  // Doesn't start until its second `--version`, as while an update swaps the binary.
+  "broken-once": { brokenOnce: true },
+  "version-hangs": { versionHangs: true },
+  // Broken until `claude update` ran, which leaves a file beside the log.
+  "update-fixes": { broken: !NodeFS.existsSync(`${logPath}.updated`), version: "2.2.0" },
+  "update-fails": { updateExit: 1 },
+  "update-hangs": { updateHangs: true },
 };
 
 const scenario = scenarios[scenarioName] ?? {};
@@ -258,7 +265,26 @@ if (args.includes("--mcp-config")) {
   log({ mcpConfig: config.startsWith("{") ? config : NodeFS.readFileSync(config, "utf8") });
 }
 
+if (args[0] === "update") {
+  console.log("Checking for updates");
+  if (scenario.updateHangs) {
+    await new Promise(() => setInterval(() => {}, 1000));
+  }
+  if (scenario.updateExit) {
+    console.error("\u001b[31mError: EPERM: operation not permitted\u001b[39m");
+    process.exit(scenario.updateExit);
+  }
+  NodeFS.writeFileSync(`${logPath}.updated`, "");
+  process.exit(0);
+}
 if (args[0] === "--version") {
+  if (scenario.versionHangs) {
+    await new Promise(() => setInterval(() => {}, 1000));
+  }
+  if (scenario.brokenOnce && !NodeFS.existsSync(`${logPath}.asked`)) {
+    NodeFS.writeFileSync(`${logPath}.asked`, "");
+    process.exit(1);
+  }
   if (scenario.broken) {
     console.error("Error: something inside the CLI broke");
     process.exit(1);

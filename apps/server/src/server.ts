@@ -118,6 +118,7 @@ import { checkProjectFolder } from "./pathPolicy.ts";
 import { auditQuery, gateTool } from "./policy.ts";
 import { scheduleProblem } from "./routines.ts";
 import { prepareSkill, readSkillFolder } from "./skills.ts";
+import { createClaudeUpdater, type runClaudeUpdate } from "./claudeUpdate.ts";
 import { createThumbnails, type Thumbnail } from "./thumbnails.ts";
 import type { EventStore } from "./store.ts";
 import { fallbackSummary, type Summarize } from "./summary.ts";
@@ -164,6 +165,8 @@ type Options = Pick<Bootstrap, "port" | "token" | "dataDir" | "allowedOrigins" |
   vault?: Vault | undefined;
   // `live`: server mode's answer came from a box's CLI just now.
   probeEngine: (lane: EngineLane) => Promise<EngineStatus & { live?: true }>;
+  // Updates the Claude CLI `host` bots run. Server mode has none.
+  updateClaude?: (() => ReturnType<typeof runClaudeUpdate>) | undefined;
   probeCodex?:
     | ((lane: EngineLane, onModels: (models: EngineModel[]) => void) => Promise<EngineStatus>)
     | undefined;
@@ -288,6 +291,7 @@ export async function startServer({
   store,
   vault = openVault(store.vaultStore, { status: "unavailable", problem: "no_key" }),
   probeEngine,
+  updateClaude,
   probeCodex,
   runTurn = fakeRunTurn,
   probeUsage,
@@ -612,9 +616,26 @@ export async function startServer({
   };
   const oauthRedirect = () =>
     `${publicOrigin ?? `http://127.0.0.1:${listenPort()}`}${oauthCallbackPath}`;
+  const claudeUpdater =
+    updateClaude &&
+    createClaudeUpdater({
+      update: updateClaude,
+      probe: () => probeEngine(store.accountLane("claude")),
+      onVerified: (status) => {
+        store.clearEnginePauses("claude");
+        applyClaudeStatus(status);
+        supervisor.pump();
+      },
+      onChange: (update) => broadcast({ type: "claude-update", update }),
+    });
+  const runAcrossUpdate = claudeUpdater?.across(runTurn) ?? runTurn;
   const supervisor = createSupervisor({
     store,
-    runTurn,
+    runTurn: (turn) => {
+      const { botId, engineAccountId } = turn.launch;
+      const host = engineAccountId === "claude" && store.getBot(botId)?.boundary !== "box";
+      return host ? runAcrossUpdate(turn) : runTurn(turn);
+    },
     approvals,
     boxOnly: serverMode,
     monthlyBudgetUsd,
@@ -1652,6 +1673,12 @@ export async function startServer({
         // Building the image takes minutes: progress arrives as box-availability.
         void boxes.setUp();
         return ok;
+      case "update-claude":
+        if (!claudeUpdater) {
+          return { status: 409, body: { code: "claude_update_unavailable" } };
+        }
+        claudeUpdater.start();
+        return ok;
       case "open-setup-terminal": {
         const setup = !serverMode && setupCommand(hostPlatform(), command.step);
         if (!setup) {
@@ -1890,6 +1917,14 @@ export async function startServer({
     }
   }
 
+  function applyClaudeStatus({ pauseReason }: EngineStatus) {
+    if (pauseReason) {
+      store.pauseReadyBots("claude", pauseReason);
+    } else {
+      store.clearEnginePauses("claude");
+    }
+  }
+
   async function handleEngine(response: NodeHttp.ServerResponse) {
     try {
       const [{ live, ...checked }] = await Promise.all([
@@ -1897,11 +1932,11 @@ export async function startServer({
         checkCodex(),
       ]);
       const status = EngineStatus.parse(checked);
-      if (status.pauseReason) {
-        store.pauseReadyBots("claude", status.pauseReason);
-      } else if (!serverMode || live) {
-        // Server mode: only a box's CLI answering now may lift a pause a turn set.
-        store.clearEnginePauses("claude");
+      // Server mode: only a box's CLI answering now may lift a pause a turn set. An update replaces
+      // the CLI, so what it answers meanwhile decides nothing: the updater checks it at the end.
+      const decides = status.pauseReason !== null || !serverMode || live;
+      if (decides && claudeUpdater?.state().status !== "updating") {
+        applyClaudeStatus(status);
       }
       sendJson(response, 200, status);
     } catch (error) {
@@ -2157,6 +2192,9 @@ export async function startServer({
             send(client, { type: "box-availability", availability: boxes.availability() });
           }
           send(client, { type: "host-control", availability: hostControl() });
+          if (claudeUpdater) {
+            send(client, { type: "claude-update", update: claudeUpdater.state() });
+          }
           subscribers.add(client);
         } catch (error) {
           console.error(error);
@@ -2238,6 +2276,7 @@ export async function startServer({
       thumbnails.close();
       approvals.close();
       gates.close();
+      claudeUpdater?.close();
       await supervisor.close();
       connectorHub.close();
       for (const client of [

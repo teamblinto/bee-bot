@@ -3667,11 +3667,14 @@ export function openEventStore(dataDir: string) {
       selectActiveRuns.get(id) === undefined && selectBotPendingWake.get(id) === undefined,
     setBotPause: (id: string, reason: Bot["pauseReason"]) =>
       transaction(() => setPause(id, reason)),
-    // An owner's pause is left alone: its reason says what the owner has to undo.
+    // An owner's pause is left alone: its reason says what the owner has to undo. A box has its own
+    // CLI, so one that's missing or broken on this computer doesn't pause its bot.
     pauseReadyBots: (engineAccountId: string, reason: PauseReason) =>
       transaction(() => {
         for (const bot of z.array(BotRow).parse(selectBots.all())) {
-          if (bot.engineAccountId === engineAccountId && bot.status === "ready") {
+          const runsIt =
+            bot.boundary !== "box" || (reason !== "cli_missing" && reason !== "cli_failed");
+          if (bot.engineAccountId === engineAccountId && bot.status === "ready" && runsIt) {
             setPause(bot.id, reason);
           }
         }

@@ -40,6 +40,7 @@ import { connectorOfBox } from "./connectorBox.ts";
 import { spawnCuaDriver } from "./cuaScreen.ts";
 import { fakeRunTurn, type RunTurn } from "./engine.ts";
 import { spawnHostDriver } from "./hostScreen.ts";
+import { runClaudeUpdate } from "./claudeUpdate.ts";
 import { setupPath } from "./hostSetup.ts";
 import { logJson } from "./jsonLog.ts";
 import { pruneEvents } from "./retention.ts";
@@ -265,6 +266,7 @@ async function boot(bootstrap: Bootstrap, cell?: Cell) {
           lastTurn: (lane) => store.credentialTurn("claude", lane),
         })
       : probe,
+    updateClaude: serverMode ? undefined : () => runClaudeUpdate(claudeCommand, dataDir),
     probeCodex: serverMode
       ? undefined
       : (lane, onModels) => probeCodex(codexCommand, dataDir, lane, onModels),

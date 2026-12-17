@@ -2,6 +2,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as NodeTimers from "node:timers/promises";
 import * as NodeUtil from "node:util";
 
 import {
@@ -145,7 +146,11 @@ const tokenVariable = "BEE_RUN_TOKEN";
 const hookTimeoutSeconds = 900;
 export const preToolUsePath = "/hooks/pre-tool-use";
 
-const gateTimeoutMs = 5000;
+// As long as Codex gets: the first start after an update can be slow while a virus scanner reads
+// the new binary.
+const gateTimeoutMs = 30_000;
+const probeTimeoutMs = 5000;
+const probeRetryMs = 1000;
 const lingerMs = 5000;
 const stopGraceMs = 5000;
 const closeGraceMs = 1000;
@@ -1285,7 +1290,7 @@ export function probeEngine(command: readonly string[], cwd: string, lane: Engin
       execFile(file, [...prefix, ...args], {
         cwd,
         env: childEnv(),
-        timeout: gateTimeoutMs,
+        timeout: probeTimeoutMs,
         windowsHide: true,
       }),
     lane,
@@ -1332,7 +1337,7 @@ export function createBoxEngineProbe({
     // One deadline for the whole check, waiting for the box's queue and attach included.
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("timed out")), gateTimeoutMs);
+      timer = setTimeout(() => reject(new Error("timed out")), probeTimeoutMs);
     });
     late.catch(() => {});
     const run: CliRun = async (...args) => {
@@ -1409,11 +1414,26 @@ export function createBoxEngineProbe({
   };
 }
 
+// What `execFile` reports for a child it killed at the deadline.
+const timedOut = (error: unknown) => (error as { killed?: unknown } | undefined)?.killed === true;
+
 async function probeCli(run: CliRun, lane: EngineLane): Promise<EngineStatus> {
+  const askVersion = async () => cliVersion((await run("--version")).stdout);
   let version: string | null;
   try {
-    version = cliVersion((await run("--version")).stdout);
+    // An update swaps the binary, so a failure counts only if it repeats.
+    version = await askVersion().catch(async (error: unknown) => {
+      if (timedOut(error)) {
+        throw error;
+      }
+      await NodeTimers.setTimeout(probeRetryMs);
+      return askVersion();
+    });
   } catch (error) {
+    // Slow isn't broken: nothing is known, so each run checks for itself.
+    if (timedOut(error)) {
+      return { ...unchecked, cliFound: true, pauseReason: null };
+    }
     return spawnMissing(error)
       ? { ...unchecked, cliFound: false, pauseReason: "cli_missing" }
       : { ...unchecked, cliFound: true, pauseReason: "cli_failed" };

@@ -3,6 +3,7 @@ import { expect, it } from "vite-plus/test";
 
 import {
   boxLoginLine,
+  claudeUpdateLine,
   changeLines,
   engineFix,
   folderName,
@@ -211,6 +212,16 @@ it("sends a boxed bot's lost login to its Log in panel, never to a terminal", ()
   expect(boxLoginLine("auth_failed", "codex")).toMatch(/^Codex /);
   expect(boxLoginLine("auth_failed", "claude", "api_key")).toBeUndefined();
   expect(boxLoginLine("cli_failed", "claude")).toBeUndefined();
+});
+
+it("tells the owner how an update went only when the bot is still paused for a reason", () => {
+  expect(claudeUpdateLine({ status: "idle" })).toBeUndefined();
+  expect(claudeUpdateLine({ status: "updating" })).toContain("in the background");
+  expect(claudeUpdateLine({ status: "failed", detail: null })).toContain("couldn't be updated");
+  expect(claudeUpdateLine({ status: "done", version: "2.1.0", changed: false })).toContain(
+    "didn't install a newer version",
+  );
+  expect(claudeUpdateLine({ status: "done", version: "2.2.0", changed: true })).toBeUndefined();
 });
 
 it("never tells a boxed bot that didn't start to update the CLI on this computer", () => {

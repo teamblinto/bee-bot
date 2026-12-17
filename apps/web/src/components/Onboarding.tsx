@@ -234,8 +234,13 @@ function ClaudeRow({
   connection: ConnectionState;
   host: HostPlatform | undefined;
 }) {
-  const { engine, engineChecking, status } = connection;
+  const { engine, engineChecking, status, claudeUpdate } = connection;
   const name = "Claude Code";
+  if (claudeUpdate.status === "updating") {
+    return (
+      <Dependency name={name} state="checking" line="Updating in the background. You can go on." />
+    );
+  }
   if (!engine) {
     return (
       <Dependency
@@ -279,9 +284,10 @@ function ClaudeRow({
     : engine.pauseReason === "cli_failed"
       ? "claude-update"
       : "claude-login";
+  const updateFailed = step === "claude-update" && claudeUpdate.status === "failed";
   const labels = {
     "claude-install": "Install",
-    "claude-update": "Update",
+    "claude-update": updateFailed ? "Try again" : "Update",
     "claude-login": "Sign in",
   };
   return (
@@ -289,12 +295,20 @@ function ClaudeRow({
       key={step}
       name={name}
       state="missing"
-      line={fix.label}
-      action={{ label: labels[step], command: { type: "open-setup-terminal", step } }}
+      line={updateFailed ? "Claude Code couldn't be updated" : fix.label}
+      action={{
+        label: labels[step],
+        command:
+          step === "claude-update"
+            ? { type: "update-claude" }
+            : { type: "open-setup-terminal", step },
+      }}
       command={host && fix.command}
     >
       {step !== "claude-install" && engine.auth !== "unauthenticated" && (
-        <p className="text-body-s text-ink-secondary">{fix.text}</p>
+        <p className="text-body-s wrap-anywhere text-ink-secondary">
+          {(claudeUpdate.status === "failed" && updateFailed && claudeUpdate.detail) || fix.text}
+        </p>
       )}
     </Dependency>
   );
@@ -373,6 +387,8 @@ function SetupStep({
   const [host, setHost] = useState<HostPlatform>();
   const { engine, engineChecking, status, boxAvailability } = connection;
   const claudeReady = status === "connected" && !!engine && !engineFix(engine) && !engineChecking;
+  // It may start next time, and each run checks for itself, so setup goes on without it.
+  const claudeFailed = status === "connected" && engine?.pauseReason === "cli_failed";
   const boxesReady = boxAvailability?.available === true;
 
   useEffect(() => {
@@ -423,11 +439,11 @@ function SetupStep({
         >
           {engineChecking ? "Checking…" : "Check again"}
         </button>
-        {!boxesReady && (
+        {(!boxesReady || claudeFailed) && (
           <button
             type="button"
             className="button button-outline"
-            disabled={!claudeReady}
+            disabled={!claudeReady && !claudeFailed}
             onClick={onContinue}
           >
             Skip for now

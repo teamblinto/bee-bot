@@ -1197,6 +1197,17 @@ export const ClientMessage = z.discriminatedUnion("type", [
 ]);
 export type ClientMessage = z.infer<typeof ClientMessage>;
 
+// `claude update` for this computer's CLI, run in the background. Never persisted.
+export const ClaudeUpdate = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("idle") }),
+  z.object({ status: z.literal("updating") }),
+  // The CLI answered afterwards. `changed`: with another version than before.
+  z.object({ status: z.literal("done"), version: z.string().nullable(), changed: z.boolean() }),
+  // `detail` is the last line the updater printed.
+  z.object({ status: z.literal("failed"), detail: z.string().nullable() }),
+]);
+export type ClaudeUpdate = z.infer<typeof ClaudeUpdate>;
+
 export const ServerMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("event"), event: ServerEvent }),
   z.object({ type: z.literal("replay"), events: z.array(ServerEvent) }),
@@ -1239,6 +1250,8 @@ export const ServerMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("box-availability"), availability: BoxAvailability }),
   // Sent on subscribe and on every change.
   z.object({ type: z.literal("host-control"), availability: HostControlAvailability }),
+  // Sent on subscribe and on every change, by a server that can update Claude Code.
+  z.object({ type: z.literal("claude-update"), update: ClaudeUpdate }),
   // A small JPEG of a bot's screen, base64, sent only to clients watching the wall. Never persisted.
   z.object({
     type: z.literal("thumbnail"),
@@ -1688,6 +1701,8 @@ export const Command = z.discriminatedUnion("type", [
   z.object({ type: z.literal("set-up-boxes") }),
   // Opens a terminal on this computer with the step's command typed out, run only on Enter.
   z.object({ type: z.literal("open-setup-terminal"), step: SetupStep }),
+  // Runs in the background: progress arrives as claude-update.
+  z.object({ type: z.literal("update-claude") }),
   // Control (input) is issued only for the lease the asker holds.
   z.object({
     type: z.literal("display-ticket"),
