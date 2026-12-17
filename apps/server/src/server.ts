@@ -1384,43 +1384,6 @@ export async function startServer({
       }
       case "delete-routine":
         return store.deleteRoutine(command.routineId) ? ok : notFound;
-      case "create-goal": {
-        if (!store.getBot(command.botId)) {
-          return notFound;
-        }
-        const problem = scheduleProblem(command, new Date().toISOString());
-        if (problem) {
-          return { status: 400, body: { code: problem } };
-        }
-        const { type: _, ...fields } = command;
-        const goal = store.createGoal({ ...fields, createdByRunId: null, approved: true });
-        return { status: 200, body: goal };
-      }
-      case "update-goal": {
-        const current = store.getGoal(command.goalId);
-        if (!current) {
-          return notFound;
-        }
-        if (command.cron !== undefined || command.timezone !== undefined) {
-          const problem = scheduleProblem(
-            {
-              cron: command.cron ?? current.routine.cron ?? "",
-              timezone: command.timezone ?? current.routine.timezone,
-            },
-            new Date().toISOString(),
-          );
-          if (problem) {
-            return { status: 400, body: { code: problem } };
-          }
-        }
-        const goal = store.updateGoal(command);
-        if (goal === "not_found") {
-          return notFound;
-        }
-        return goal === "goal_closed"
-          ? { status: 409, body: { code: goal } }
-          : { status: 200, body: goal };
-      }
       case "add-skill": {
         const { text, folder } = command;
         if ((text === undefined) === (folder === undefined)) {

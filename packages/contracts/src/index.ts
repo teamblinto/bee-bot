@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const protocolVersion = 47;
+export const protocolVersion = 48;
 
 // Restarting can't fix these, so the desktop supervisor gives up on them.
 export const noRestartExitCodes = {
@@ -982,6 +982,7 @@ export const NeedsApproval = z.object({
 });
 export type NeedsApproval = z.infer<typeof NeedsApproval>;
 
+// `board` marks a goal, in the origin and the kind. Stored rows hold it, so the name stays.
 export const TaskOrigin = z.enum(["human", "routine", "meeting", "wake", "board"]);
 export type TaskOrigin = z.infer<typeof TaskOrigin>;
 export const Task = z.object({
@@ -1584,23 +1585,6 @@ export const Command = z.discriminatedUnion("type", [
   z.object({ type: z.literal("create-routine"), botId: z.uuid(), ...routineFields }),
   z.object({ type: z.literal("update-routine"), routineId: z.uuid(), ...routineFields }),
   z.object({ type: z.literal("delete-routine"), routineId: z.uuid() }),
-  z.object({
-    type: z.literal("create-goal"),
-    botId: z.uuid(),
-    title: RoutineName,
-    successCriteria: z.string().trim().max(2000).nullable(),
-    cron: routineFields.cron,
-    timezone: routineFields.timezone,
-  }),
-  z.object({
-    type: z.literal("update-goal"),
-    goalId: z.string(),
-    title: RoutineName.optional(),
-    successCriteria: z.string().trim().max(2000).nullable().optional(),
-    cron: routineFields.cron.optional(),
-    timezone: routineFields.timezone.optional(),
-    status: z.enum(["active", "paused", "done", "cancelled"]).optional(),
-  }),
   z.object({ type: z.literal("start-firing"), firingId: z.uuid() }),
   // Exactly one of the two: SKILL.md pasted, or a folder on this computer to copy in.
   z.object({

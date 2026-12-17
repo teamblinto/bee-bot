@@ -70,7 +70,7 @@ function Switch({
   );
 }
 
-export function ScheduleFields({
+function ScheduleFields({
   preset,
   tried,
   onChange,
