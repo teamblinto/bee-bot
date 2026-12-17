@@ -32,7 +32,14 @@ afterEach(() => {
 
 const render = () =>
   act(async () =>
-    root.render(<SidebarFooter connection={getConnectionState()} onUsage={() => {}} />),
+    root.render(
+      <SidebarFooter
+        connection={getConnectionState()}
+        settingsOpen={false}
+        onUsage={() => {}}
+        onSettings={() => {}}
+      />,
+    ),
   );
 
 it("shows no update line in a desktop build without updates", async () => {
@@ -76,7 +83,16 @@ it.each([
 ] as const)("calls Claude ready only for a checked login: %s", async (auth, line) => {
   const engine = { cliFound: true, version: null, auth, email: null, pauseReason: null };
   const connection = { ...getConnectionState(), status: "connected", engine } as const;
-  await act(async () => root.render(<SidebarFooter connection={connection} onUsage={() => {}} />));
+  await act(async () =>
+    root.render(
+      <SidebarFooter
+        connection={connection}
+        settingsOpen={false}
+        onUsage={() => {}}
+        onSettings={() => {}}
+      />,
+    ),
+  );
   expect(host.querySelector('[role="status"]')?.textContent).toBe(line);
 });
 
@@ -84,7 +100,12 @@ it("turns usage data on and off from its switch", async () => {
   const chat = { ...getConnectionState().chat, usageData: true };
   await act(async () =>
     root.render(
-      <SidebarFooter connection={{ ...getConnectionState(), chat }} onUsage={() => {}} />,
+      <SidebarFooter
+        connection={{ ...getConnectionState(), chat }}
+        settingsOpen={false}
+        onUsage={() => {}}
+        onSettings={() => {}}
+      />,
     ),
   );
   const toggle = host.querySelector<HTMLInputElement>('input[role="switch"]');

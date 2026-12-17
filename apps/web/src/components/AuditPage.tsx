@@ -85,7 +85,7 @@ function Row({ entry, bot }: { entry: AuditEntry; bot: (id: string | null) => Bo
   const found = bot(entry.botId);
   const name = entry.botId === null ? "Bee Bot" : (found?.name ?? "Removed bot");
   return (
-    <li className="flex items-start gap-3 border-b border-edge-subtle py-3">
+    <li className="flex items-start gap-3 border-b border-edge-subtle py-3 compact:py-1.5">
       <span className="mt-0.5">
         <StatusIcon status={entry.status} />
       </span>
@@ -231,7 +231,10 @@ export function AuditPage({
           {loading && !page && (
             <div role="status" aria-label="Loading the log" className="flex flex-col">
               {[0, 1, 2, 3].map((row) => (
-                <div key={row} className="flex gap-3 border-b border-edge-subtle py-3">
+                <div
+                  key={row}
+                  className="flex gap-3 border-b border-edge-subtle py-3 compact:py-1.5"
+                >
                   <div className="size-4 animate-pulse rounded-full bg-raised" />
                   <div className="flex flex-1 flex-col gap-1.5">
                     <div className="h-4 w-2/3 animate-pulse rounded-xs bg-raised" />

@@ -18,6 +18,7 @@ import {
   Tray,
 } from "electron";
 
+import { doNotDisturb } from "./doNotDisturb.ts";
 import { watchNotices } from "./notices.ts";
 import { sendError, sendIdle, sendPower, sendUsage, startServer, stopServer } from "./server.ts";
 import { checkForUpdates, quitAndInstall, startUpdates, updateState } from "./updates.ts";
@@ -324,7 +325,8 @@ async function start() {
     if (!Notification.isSupported() || BrowserWindow.getFocusedWindow()) {
       return;
     }
-    const notification = new Notification({ title, body });
+    // Silent: the web app plays the sounds the owner chose in Settings.
+    const notification = new Notification({ title, body, silent: true });
     notification.on("click", openWindow);
     notification.on("close", () => shownNotifications.delete(notification));
     notification.show();
@@ -342,6 +344,7 @@ ipcMain.handle("pick-folder", async (event) => {
   return picked.canceled ? null : (picked.filePaths[0] ?? null);
 });
 
+ipcMain.handle("do-not-disturb", () => doNotDisturb());
 ipcMain.handle("update-state", () => updateState());
 ipcMain.handle("update-install", () => installUpdate());
 

@@ -3,9 +3,10 @@ import { useEffect, useState } from "react";
 
 declare global {
   interface Window {
-    // Set by the desktop app's preload. A plain browser has none; older desktop builds lack updates.
+    // Set by the desktop app's preload. A plain browser has none; older desktop builds lack the optional ones.
     beeDesktop?: {
       pickFolder: () => Promise<string | null>;
+      doNotDisturb?: () => Promise<boolean>;
       updates?: {
         getState: () => Promise<DesktopUpdateState>;
         onState: (listener: (state: DesktopUpdateState) => void) => () => void;

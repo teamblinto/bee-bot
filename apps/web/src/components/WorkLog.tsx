@@ -55,7 +55,7 @@ function ToolRow({
   return (
     <li
       ref={running ? observeVisibleAnimation : undefined}
-      className="flex min-h-[30px] min-w-0 items-center gap-2 text-body-s"
+      className="flex min-h-[30px] min-w-0 compact:min-h-6 items-center gap-2 text-body-s"
     >
       {createElement(icon, {
         ...iconProps,

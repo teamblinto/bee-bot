@@ -142,7 +142,7 @@ function Item({
           />
         )}
         {message.body && (
-          <p className="rounded-bubble bg-message px-3 py-2 text-body wrap-anywhere whitespace-pre-wrap">
+          <p className="rounded-bubble bg-message px-3 py-2 text-chat wrap-anywhere whitespace-pre-wrap">
             {message.body}
           </p>
         )}
@@ -170,7 +170,7 @@ function Item({
           connectors={connectors}
         />
       )}
-      <div className="text-body">
+      <div className="text-chat">
         <Markdown text={message.body} />
       </div>
       {message.attachments.length > 0 && <MessageAttachments attachments={message.attachments} />}
@@ -365,7 +365,7 @@ export function Transcript({
                   />
                 )}
                 {draft && (
-                  <div className="text-body">
+                  <div className="text-chat">
                     <Markdown text={draft} streaming />
                     <LoaderCircle
                       {...iconProps}

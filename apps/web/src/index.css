@@ -3,6 +3,8 @@
 @import "@fontsource-variable/inter-tight";
 @import "@fontsource-variable/jetbrains-mono";
 
+@custom-variant compact (:root[data-density="compact"] &);
+
 /* Values mirror the Figma collections "Bee Bot Color" (Light/Dark) and "Bee Bot Size". */
 @theme {
   --color-*: initial;
@@ -72,6 +74,8 @@
   --text-body-s--line-height: 20px;
   --text-body: 15px;
   --text-body--line-height: 24px;
+  --text-chat: 15px;
+  --text-chat--line-height: 24px;
   --text-body-l: 17px;
   --text-body-l--line-height: 26px;
   --text-title-s: 16px;
@@ -94,11 +98,39 @@
   --container-transcript: 720px;
 
   --shadow-composer: none;
+  --shadow-segment: 0 1px 2px rgb(26 26 26 / 0.12);
   --shadow-menu: 0 4px 16px rgb(26 26 26 / 0.12);
   --shadow-panel: -8px 0 24px rgb(26 26 26 / 0.08);
   --ease-bee: cubic-bezier(0.32, 0.72, 0, 1);
   --default-transition-duration: 120ms;
   --default-transition-timing-function: var(--ease-bee);
+}
+
+/* preferences.ts sets these attributes from Settings. */
+:root {
+  --chat-width: 720px;
+}
+
+:root[data-width="narrow"] {
+  --chat-width: 640px;
+}
+
+:root[data-width="wide"] {
+  --chat-width: 960px;
+}
+
+:root[data-width="full"] {
+  --chat-width: 100%;
+}
+
+:root[data-text="small"] {
+  --text-chat: 14px;
+  --text-chat--line-height: 20px;
+}
+
+:root[data-text="large"] {
+  --text-chat: 17px;
+  --text-chat--line-height: 26px;
 }
 
 /* preferences.ts resolves Light, Dark or System into this attribute. */
@@ -139,6 +171,7 @@
   --color-success: #4cc38a;
   --color-success-status: #4cc38a;
   --color-success-surface: #12301f;
+  --shadow-segment: 0 1px 2px rgb(10 10 10 / 0.6);
   --shadow-menu: 0 4px 16px rgb(10 10 10 / 0.6);
   --shadow-panel: -8px 0 24px rgb(10 10 10 / 0.5);
 }
@@ -510,8 +543,8 @@
   .markdown h2,
   .markdown h3,
   .markdown h4 {
-    font-size: var(--text-title-s);
-    line-height: var(--text-title-s--line-height);
+    font-size: max(var(--text-title-s), var(--text-chat));
+    line-height: max(var(--text-title-s--line-height), var(--text-chat--line-height));
     font-weight: 600;
   }
 

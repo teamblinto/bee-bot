@@ -11,6 +11,7 @@ import {
   PanelLeft,
   Plus,
   ScrollText,
+  Settings,
   ShieldAlert,
   Users,
   X,
@@ -100,7 +101,7 @@ function BotRow({
     <button
       type="button"
       aria-current={selected}
-      className="flex min-h-11 w-full items-start gap-2 rounded-row px-2 py-1.5 text-left transition-colors hover:bg-hover focus-visible:-outline-offset-2 aria-[current=true]:bg-raised"
+      className="flex min-h-11 w-full items-start gap-2 rounded-row px-2 py-1.5 text-left transition-colors compact:py-0.5 hover:bg-hover focus-visible:-outline-offset-2 aria-[current=true]:bg-raised"
       onClick={onSelect}
     >
       <Avatar seed={bot.avatarSeed} tight className="size-5" />
@@ -235,7 +236,7 @@ const countClass =
 const emptyClass = "px-2 py-1 text-caption text-ink-secondary";
 
 const rowClass =
-  "flex h-8 w-full items-center gap-2 rounded-row px-2 text-left text-body-s transition-colors hover:bg-hover focus-visible:-outline-offset-2 aria-[current=true]:bg-raised aria-[current=true]:font-medium aria-[current=page]:bg-raised aria-[current=page]:font-medium";
+  "flex h-8 w-full items-center gap-2 rounded-row px-2 text-left text-body-s transition-colors compact:h-7 hover:bg-hover focus-visible:-outline-offset-2 aria-[current=true]:bg-raised aria-[current=true]:font-medium aria-[current=page]:bg-raised aria-[current=page]:font-medium";
 
 function RoomRow({
   room,
@@ -289,6 +290,7 @@ export function Sidebar({
   usageOpen,
   auditOpen,
   wallOpen,
+  settingsOpen,
   needsYouOpen,
   open,
   onSelect,
@@ -296,6 +298,7 @@ export function Sidebar({
   onUsage,
   onAudit,
   onWall,
+  onSettings,
   onNeedsYou,
   onNewBot,
   onNewRoom,
@@ -307,6 +310,7 @@ export function Sidebar({
   usageOpen: boolean;
   auditOpen: boolean;
   wallOpen: boolean;
+  settingsOpen: boolean;
   needsYouOpen: boolean;
   open: boolean;
   onSelect: (botId: string) => void;
@@ -314,6 +318,7 @@ export function Sidebar({
   onUsage: () => void;
   onAudit: () => void;
   onWall: () => void;
+  onSettings: () => void;
   onNeedsYou: () => void;
   onNewBot: () => void;
   onNewRoom: () => void;
@@ -409,7 +414,10 @@ export function Sidebar({
               );
             })}
           </div>
-          {navItems.map(({ Icon, label, current, onClick }) => (
+          {[
+            ...navItems,
+            { Icon: Settings, label: "Settings", current: settingsOpen, onClick: onSettings },
+          ].map(({ Icon, label, current, onClick }) => (
             <Tooltip key={label} label={label} side="bottom">
               <button
                 type="button"
@@ -539,7 +547,7 @@ export function Sidebar({
               </summary>
               <ul className="flex flex-col gap-0.5">
                 {archived.map((bot) => (
-                  <li key={bot.id} className="flex h-8 items-center gap-2 pl-2">
+                  <li key={bot.id} className="flex h-8 items-center gap-2 pl-2 compact:h-7">
                     <Avatar seed={bot.avatarSeed} tight className="size-5 opacity-60" />
                     <span className="min-w-0 flex-1 truncate text-body-s text-ink-secondary">
                       {bot.name}
@@ -571,7 +579,12 @@ export function Sidebar({
             ))}
           </div>
         </nav>
-        <SidebarFooter connection={connection} onUsage={onUsage} />
+        <SidebarFooter
+          connection={connection}
+          settingsOpen={settingsOpen}
+          onUsage={onUsage}
+          onSettings={onSettings}
+        />
       </aside>
       {deleting && <DeleteBotDialog bot={deleting} onClose={() => setDeleting(undefined)} />}
     </>

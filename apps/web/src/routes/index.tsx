@@ -11,6 +11,7 @@ import { NeedsYouPage } from "../components/NeedsYouPage";
 import { Onboarding } from "../components/Onboarding";
 import { RoomDialog } from "../components/RoomDialog";
 import { RoomView } from "../components/RoomView";
+import { SettingsPage } from "../components/SettingsPage";
 import { Sidebar } from "../components/Sidebar";
 import { iconProps } from "../components/ui";
 import { UsagePage } from "../components/UsagePage";
@@ -88,7 +89,7 @@ function Home() {
   const [dialog, setDialog] = useState<"new" | "room" | Bot>();
   const [roomId, setRoomId] = useState<string>();
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [page, setPage] = useState<"needs" | "usage" | "audit" | "wall">();
+  const [page, setPage] = useState<"needs" | "usage" | "audit" | "wall" | "settings">();
   const [computerFor, setComputerFor] = useState<string>();
   const [archived, setArchived] = useState<Bot>();
   // Per bot and in memory only. Lives here so a failed send can restore into a reopened chat.
@@ -148,6 +149,7 @@ function Home() {
         usageOpen={page === "usage"}
         auditOpen={page === "audit"}
         wallOpen={page === "wall"}
+        settingsOpen={page === "settings"}
         needsYouOpen={page === "needs"}
         open={drawerOpen}
         onSelect={openChat}
@@ -172,6 +174,10 @@ function Home() {
           setPage("wall");
           setDrawerOpen(false);
         }}
+        onSettings={() => {
+          setPage("settings");
+          setDrawerOpen(false);
+        }}
         onNeedsYou={() => {
           setPage("needs");
           setDrawerOpen(false);
@@ -193,6 +199,8 @@ function Home() {
           <UsagePage connection={connection} onOpenDrawer={() => setDrawerOpen(true)} />
         ) : page === "audit" ? (
           <AuditPage connection={connection} onOpenDrawer={() => setDrawerOpen(true)} />
+        ) : page === "settings" ? (
+          <SettingsPage onOpenDrawer={() => setDrawerOpen(true)} />
         ) : page === "wall" ? (
           <WallPage
             connection={connection}

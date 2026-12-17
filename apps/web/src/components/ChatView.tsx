@@ -31,6 +31,7 @@ import {
   postCommand,
   sendCommand,
 } from "../serverConnection";
+import { setViewedBot } from "../sounds";
 import { buildTranscript } from "../transcript";
 import { Avatar } from "./Avatar";
 import { Composer } from "./Composer";
@@ -233,6 +234,8 @@ export function ChatView({
       markSeen(bot.id, lastBotMessageId);
     }
   }, [bot.id, lastBotMessageId, seenId]);
+
+  useEffect(() => setViewedBot(bot.id), [bot.id]);
 
   const empty = items.length === 0 && !active && !systemLine;
   const boxLogin =

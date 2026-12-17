@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer } from "electron";
 
 contextBridge.exposeInMainWorld("beeDesktop", {
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke("pick-folder"),
+  doNotDisturb: (): Promise<boolean> => ipcRenderer.invoke("do-not-disturb"),
   updates: {
     getState: (): Promise<DesktopUpdateState> => ipcRenderer.invoke("update-state"),
     onState: (listener: (state: DesktopUpdateState) => void) => {

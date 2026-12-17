@@ -6,18 +6,17 @@ import {
   LoaderCircle,
   Moon,
   RefreshCw,
+  Settings,
   Sun,
-  SunMoon,
 } from "lucide-react";
-import { useState } from "react";
 
 import { useDesktopUpdate } from "../desktop";
 import { connectionLines, engineFix } from "../labels";
-import { readTheme, saveTheme, type Theme } from "../preferences";
+import { savePreferences, usePreferences } from "../preferences";
 import { type ConnectionState, sendCommand } from "../serverConnection";
 import { remainingPercent } from "../usageLimits";
 import { Tooltip } from "./Tooltip";
-import { iconProps } from "./ui";
+import { iconProps, switchClass, SystemTheme } from "./ui";
 
 function statusLine({ status, engine }: ConnectionState) {
   if (status === "connecting") {
@@ -44,21 +43,13 @@ const iconTones = {
 const themes = [
   { value: "light", label: "Light", Icon: Sun },
   { value: "dark", label: "Dark", Icon: Moon },
-  { value: "system", label: "System", Icon: SunMoon },
+  { value: "system", label: "Match system", Icon: SystemTheme },
 ] as const;
 
 function ThemeSwitch() {
-  const [theme, setTheme] = useState(readTheme);
-  function choose(next: Theme) {
-    saveTheme(next);
-    setTheme(next);
-  }
+  const { theme } = usePreferences();
   return (
-    <div
-      role="group"
-      aria-label="Theme"
-      className="flex gap-0.5 self-start rounded-field bg-raised p-0.5"
-    >
+    <div role="group" aria-label="Theme" className="flex gap-0.5 rounded-field bg-raised p-0.5">
       {themes.map(({ value, label, Icon }) => (
         <Tooltip key={value} label={label}>
           <button
@@ -66,7 +57,7 @@ function ThemeSwitch() {
             aria-label={label}
             aria-pressed={theme === value}
             className="flex size-6 items-center justify-center rounded-xs border border-transparent text-ink-secondary transition-colors hover:text-ink aria-pressed:border-edge-subtle aria-pressed:bg-card aria-pressed:text-ink"
-            onClick={() => choose(value)}
+            onClick={() => savePreferences({ theme: value })}
           >
             <Icon {...iconProps} />
           </button>
@@ -130,10 +121,14 @@ function PlanMeter({ connection, onUsage }: { connection: ConnectionState; onUsa
 
 export function SidebarFooter({
   connection,
+  settingsOpen,
   onUsage,
+  onSettings,
 }: {
   connection: ConnectionState;
+  settingsOpen: boolean;
   onUsage: () => void;
+  onSettings: () => void;
 }) {
   const status = statusLine(connection);
   return (
@@ -153,14 +148,27 @@ export function SidebarFooter({
         <input
           type="checkbox"
           role="switch"
-          className="relative h-[18px] w-8 shrink-0 cursor-pointer appearance-none rounded-full bg-edge-strong transition-colors before:absolute before:top-0.5 before:left-0.5 before:size-3.5 before:rounded-full before:bg-card before:transition-transform checked:bg-brand-fill checked:before:translate-x-3.5"
+          className={switchClass}
           checked={connection.chat.usageData === true}
           onChange={(event) =>
             void sendCommand({ type: "set-usage-data", on: event.target.checked })
           }
         />
       </label>
-      <ThemeSwitch />
+      <div className="flex items-center justify-between">
+        <ThemeSwitch />
+        <Tooltip label="Settings">
+          <button
+            type="button"
+            aria-label="Settings"
+            aria-current={settingsOpen}
+            className="button button-icon"
+            onClick={onSettings}
+          >
+            <Settings {...iconProps} />
+          </button>
+        </Tooltip>
+      </div>
     </div>
   );
 }

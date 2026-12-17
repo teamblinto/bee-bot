@@ -689,7 +689,8 @@ export async function connect() {
     const message = ServerMessage.parse(JSON.parse(event.data));
     if (!document.hasFocus()) {
       for (const body of notificationBodies(state, message)) {
-        void new Notification("Bee Bot", { body });
+        // Silent: sounds.ts plays what the owner chose in Settings.
+        void new Notification("Bee Bot", { body, silent: true });
       }
     }
     setState(applyServerMessage(state, message));
