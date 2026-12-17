@@ -4,6 +4,14 @@ import { contextBridge, ipcRenderer } from "electron";
 contextBridge.exposeInMainWorld("beeDesktop", {
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke("pick-folder"),
   doNotDisturb: (): Promise<boolean> => ipcRenderer.invoke("do-not-disturb"),
+  saveBackup: (
+    url: string,
+    fileName: string,
+  ): Promise<{ path: string; size: number } | { error: "disk_full" | "failed" } | null> =>
+    ipcRenderer.invoke("save-backup", url, fileName),
+  showInFolder: (path: string): void => {
+    void ipcRenderer.invoke("show-in-folder", path);
+  },
   updates: {
     getState: (): Promise<DesktopUpdateState> => ipcRenderer.invoke("update-state"),
     onState: (listener: (state: DesktopUpdateState) => void) => {

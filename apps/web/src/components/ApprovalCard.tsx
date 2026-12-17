@@ -234,6 +234,11 @@ export function ContinuationCard({
   const handOff = continuation.kind === "hand_off";
   // A connector write comes as "<app>: <tool>", then its arguments.
   const connector = !handOff && continuation.tool.startsWith(connectorToolPrefix);
+  // The server asks for a card every time, so only a login or contact info can be always allowed.
+  const vaultItem =
+    !handOff &&
+    continuation.tool === "browser_fill" &&
+    !continuation.shown.startsWith("Type the saved card");
   // An action on this PC comes in words, with the exact element or window under them. Anything
   // else is the tool's name and its input.
   const [said = "", ...exact] = continuation.shown.split("\n");
@@ -296,7 +301,7 @@ export function ContinuationCard({
         >
           {handOff ? "I did it" : "Approve"}
         </button>
-        {connector && (
+        {(connector || vaultItem) && (
           <button
             type="button"
             className="button button-sm"

@@ -19,8 +19,11 @@ import {
   type Run,
   type ServerEvent,
   ServerMessage,
+  type TransferJob,
+  TransferView,
   UsageRefreshResult,
   UsageSummary,
+  VaultView,
 } from "@beebot/contracts";
 
 import { routineReadyLine, routineRefusalLines } from "./labels";
@@ -60,6 +63,9 @@ export type ConnectionState = {
   engine: EngineStatus | undefined;
   engineChecking: boolean;
   claudeUpdate: ClaudeUpdate;
+  // Counts the server's `vault-changed` messages, so the Vault page reads it again.
+  vaultRevision: number;
+  transferJob: TransferJob | null;
   // Last bot message read, by bot ID. Mirrors localStorage.
   lastSeen: Record<string, string>;
   commandError: string | undefined;
@@ -335,6 +341,10 @@ export function applyServerMessage(state: ConnectionState, message: ServerMessag
       return { ...state, hostControl: message.availability };
     case "claude-update":
       return { ...state, claudeUpdate: message.update };
+    case "vault-changed":
+      return { ...state, vaultRevision: state.vaultRevision + 1 };
+    case "transfer-job":
+      return { ...state, transferJob: message.job };
     case "thumbnail":
       return { ...state, thumbnails: { ...state.thumbnails, [message.botId]: message.data } };
     case "wall":
@@ -442,6 +452,8 @@ let state: ConnectionState = {
   engine: undefined,
   engineChecking: false,
   claudeUpdate: { status: "idle" },
+  vaultRevision: 0,
+  transferJob: null,
   lastSeen: readLastSeen(),
   commandError: undefined,
   thumbnails: {},
@@ -607,6 +619,22 @@ export async function fetchUsage(days: number): Promise<UsageSummary> {
   }
 }
 
+// A failure keeps what went wrong, for the page's Details.
+export async function fetchVault() {
+  try {
+    const response = await apiFetch(endpoint("/vault"));
+    if (!response.ok) {
+      return { ok: false, detail: `GET /vault answered ${response.status}` } as const;
+    }
+    const view = VaultView.safeParse(await response.json());
+    return view.success
+      ? ({ ok: true, view: view.data } as const)
+      : ({ ok: false, detail: "GET /vault answered something Bee Bot can't read" } as const);
+  } catch (error) {
+    return { ok: false, detail: error instanceof Error ? error.message : String(error) } as const;
+  }
+}
+
 export async function fetchAudit(filter: { botId: string; unattended: boolean }) {
   try {
     const url = endpoint("/audit");
@@ -764,16 +792,23 @@ const errorSentences: Record<string, string> = {
   unknown_model: "That model isn't available.",
   unsupported_effort: "That model doesn't support this reasoning level.",
   vault_insecure_keyring:
-    "This computer has no password manager Bee Bot can use, so it won't save an API key. Set up GNOME Keyring or KWallet, then restart Bee Bot.",
+    "This computer has no keyring Bee Bot can use, so it won't save keys or passwords. Set up GNOME Keyring or KWallet, then restart Bee Bot.",
   vault_keyring_unavailable:
-    "Bee Bot can't reach this computer's password manager, so it won't save an API key.",
+    "Bee Bot can't reach this computer's keyring, so it won't save keys or passwords.",
   vault_key_unreadable:
-    "Bee Bot can't read its vault key, so it won't save an API key. Your saved keys are unchanged.",
+    "Bee Bot can't read its vault key, so it won't save keys or passwords. What's saved is unchanged.",
   vault_no_key:
-    "This server has no vault key file, so it won't save an API key. Set BEEBOT_VAULT_KEY_FILE and restart it.",
+    "This server has no vault key file, so it won't save keys or passwords. Set BEEBOT_VAULT_KEY_FILE and restart it.",
   vault_wrong_key:
-    "The vault key doesn't match the keys already saved. Delete the saved keys, then save them again.",
-  vault_corrupt: "A saved key is damaged. Delete it and save it again.",
+    "The vault key doesn't match what's already saved. Delete the saved items, then save them again.",
+  vault_corrupt: "A saved item is damaged. Delete it and save it again.",
+  bot_not_browser:
+    "Only a bot with its own browser can use the Vault. Change what it drives in its settings first.",
+  number_required: "Add the card number.",
+  unknown_item: "That item is no longer in the Vault.",
+  unknown_bot: "One of those bots no longer exists.",
+  connector_off: "Switch this tool on in Settings › Import & export first.",
+  transfer_already_moved: "This bot already came over. Look for it in your sidebar.",
   skill_exists: "A skill with that name is already in the library. Delete it first to replace it.",
   skill_not_folder: "Choose a folder that holds a SKILL.md.",
   skill_unreadable: "Bee Bot couldn't read that folder.",
@@ -803,16 +838,26 @@ const errorSentences: Record<string, string> = {
   connector_changed: "Its tools changed while you were reviewing. Review the new list.",
   connector_private: "That connector belongs to another bot.",
   connector_sign_in_failed: "Couldn't start the sign-in. Check the URL, or try again later.",
+  transfer_busy:
+    "Bee Bot is already moving, bringing in, restoring or saving something. Try again when it’s done.",
+  transfer_not_found: "That’s no longer there. Look again.",
+  transfer_too_large: "That file is too large for a Bee Bot backup.",
+  transfer_unreadable: "Bee Bot couldn’t read that.",
 };
 
+const errorCode = (body: unknown) =>
+  body && typeof body === "object" && "code" in body ? String(body.code) : undefined;
+
 function errorSentence(body: unknown) {
-  const code = body && typeof body === "object" && "code" in body ? String(body.code) : "";
+  const code = errorCode(body) ?? "";
   const path = body && typeof body === "object" && "path" in body ? body.path : undefined;
   const sentence = errorSentences[code] ?? "That didn't work. Try again.";
   return typeof path === "string" ? `${sentence} ${path}` : sentence;
 }
 
-type CommandResult = { ok: true; body: unknown } | { ok: false; message: string };
+type CommandResult =
+  | { ok: true; body: unknown }
+  | { ok: false; message: string; code?: string | undefined; body?: unknown };
 
 // For callers that show their own failure. `message` is always a plain sentence.
 export async function postCommand(command: Command): Promise<CommandResult> {
@@ -823,7 +868,9 @@ export async function postCommand(command: Command): Promise<CommandResult> {
       body: JSON.stringify(command),
     });
     const body: unknown = await response.json();
-    return response.ok ? { ok: true, body } : { ok: false, message: errorSentence(body) };
+    return response.ok
+      ? { ok: true, body }
+      : { ok: false, message: errorSentence(body), code: errorCode(body), body };
   } catch {
     return { ok: false, message: "Can't reach the Bee Bot server. Try again in a moment." };
   }
@@ -888,4 +935,57 @@ export async function downloadAttachment({ id, name }: AttachmentRef) {
 export async function sendCommand(command: Command) {
   const result = await postCommand(command);
   setState({ ...state, commandError: result.ok ? undefined : result.message });
+}
+
+export async function fetchTransfer() {
+  try {
+    const response = await apiFetch(endpoint("/transfer"));
+    return response.ok ? TransferView.safeParse(await response.json()).data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// XMLHttpRequest for the progress, as with attachments.
+export function uploadBackup(
+  file: File,
+  onProgress: (fraction: number) => void,
+): Promise<{ ok: true; uploadId: string } | { ok: false; message: string; code?: string }> {
+  return new Promise((resolve) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", endpoint("/transfer/backup"));
+    for (const [name, value] of Object.entries(auth)) {
+      request.setRequestHeader(name, value);
+    }
+    request.setRequestHeader("Content-Type", "application/octet-stream");
+    request.upload.onprogress = ({ loaded, total }) => onProgress(total > 0 ? loaded / total : 0);
+    request.onload = () => {
+      if (signInOn401(request.status)) {
+        return;
+      }
+      let body: unknown;
+      try {
+        body = JSON.parse(request.responseText);
+      } catch {
+        body = undefined;
+      }
+      const uploadId =
+        body && typeof body === "object" && "uploadId" in body ? body.uploadId : undefined;
+      resolve(
+        request.status === 200 && typeof uploadId === "string"
+          ? { ok: true, uploadId }
+          : { ok: false, message: errorSentence(body), code: errorCode(body) ?? "" },
+      );
+    };
+    request.onerror = () =>
+      resolve({ ok: false, message: "Can't reach the Bee Bot server. Try again in a moment." });
+    request.send(file);
+  });
+}
+
+// The ticket stands in for the token, so a plain download or the desktop app can open it.
+export function backupUrl(backupId: string, ticket: string) {
+  const url = endpoint(`/transfer/backup/${encodeURIComponent(backupId)}`);
+  url.searchParams.set("ticket", ticket);
+  return url.href;
 }

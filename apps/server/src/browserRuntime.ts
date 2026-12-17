@@ -17,12 +17,23 @@ export type HistoryDirection = Extract<HandoffClientMessage, { type: "history" }
 // Where an action landed, as fractions of the screen, and whether the element may hold a secret.
 export type ScreenTarget = { x: number; y: number; secret: boolean };
 
+// The element a fill would type into: the top frame's address, and whether it is a password field.
+export type FillSpot = { url: string; password: boolean };
+
 // One page in the bot's sidecar browser. `click` and `type` answer null when the element is gone.
 export type BrowserSession = {
   navigate: (url: string) => Promise<void>;
   snapshot: () => Promise<PageSnapshot>;
   click: (index: number) => Promise<ScreenTarget | null>;
   type: (index: number, text: string) => Promise<ScreenTarget | null>;
+  // Types only if `accept` passes on the spot, read as the element is found and again just before
+  // the text goes in, and marks the field so later snapshots never read its value. "refused" when
+  // `accept` didn't pass.
+  fill: (
+    index: number,
+    text: string,
+    accept: (spot: FillSpot) => boolean,
+  ) => Promise<ScreenTarget | null | "refused">;
   // The owner's own input during a handoff.
   input: (input: HandoffInput) => Promise<void>;
   insertText: (text: string) => Promise<void>;
@@ -44,11 +55,12 @@ export type BrowserRuntime = {
 };
 
 export type FakePage = Partial<Omit<PageSnapshot, "elements">> & {
-  elements?: (PageElement & { href?: string })[];
+  elements?: (PageElement & { href?: string; filled?: boolean })[];
 };
 
 // For tests: pages are scripted, and everything the browser received is in `received`. The page
-// text shows every field's value, the way a page echoes what was typed into it. A press at `y`
+// text shows every field's value, the way a page echoes what was typed into it, except a field
+// the Vault filled, as no snapshot reads one. A press at `y`
 // clicks element `y / 100`.
 export function createFakeBrowserRuntime(pages: Record<string, FakePage> = {}) {
   const received: string[] = [];
@@ -70,7 +82,7 @@ export function createFakeBrowserRuntime(pages: Record<string, FakePage> = {}) {
         canGoBack: at > 0,
         canGoForward: at < visited.length - 1,
       });
-      let elements: (PageElement & { href?: string })[] = [];
+      let elements: (PageElement & { href?: string; filled?: boolean })[] = [];
       let focused: number | undefined;
       const closed = new Promise<void>((resolve) => losers.set(botId, resolve));
 
@@ -101,14 +113,21 @@ export function createFakeBrowserRuntime(pages: Record<string, FakePage> = {}) {
         },
         snapshot: async () => {
           const page = pages[url] ?? {};
-          const values = elements.map(({ value }) => value ?? "").join(" ");
+          const values = elements
+            .filter(({ filled }) => !filled)
+            .map(({ value }) => value ?? "")
+            .join(" ");
           return {
             url,
             title: page.title ?? url,
             text: `${page.text ?? ""} ${values}`.trim(),
             frames: page.frames ?? [],
             passwordField: page.passwordField ?? false,
-            elements: elements.map(({ role, name, value }) => ({ role, name, value })),
+            elements: elements.map(({ role, name, value, filled }) => ({
+              role,
+              name,
+              value: filled ? null : value,
+            })),
           };
         },
         click: async (index) => {
@@ -130,6 +149,19 @@ export function createFakeBrowserRuntime(pages: Record<string, FakePage> = {}) {
             return null;
           }
           typeInto(index, text);
+          return { x: 0.5, y: 0.5, secret: element.value === null };
+        },
+        fill: async (index, text, accept) => {
+          const element = elements[index];
+          if (!element) {
+            return null;
+          }
+          if (!accept({ url, password: element.value === null })) {
+            return "refused";
+          }
+          received.push(`fill ${index} ${text}`);
+          typeInto(index, text);
+          element.filled = true;
           return { x: 0.5, y: 0.5, secret: element.value === null };
         },
         input: async (input) => {

@@ -572,14 +572,16 @@ function HistoryView({
 
 export function UsagePage({
   connection,
+  initialView = "limits",
   onOpenDrawer,
 }: {
   connection: ConnectionState;
+  initialView?: View;
   onOpenDrawer: () => void;
 }) {
   const { chat } = connection;
   const limits = chat.usageLimits.find(({ accountId }) => accountId === "claude");
-  const [view, setView] = useState<View>("limits");
+  const [view, setView] = useState<View>(initialView);
   const [days, setDays] = useState<number>(30);
   const [metric, setMetric] = useState<Metric>("tokens");
   const [history, setHistory] = useState<{ key: string; summary: UsageSummary }>();

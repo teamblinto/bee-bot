@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import type { Decision } from "./approvals.ts";
 import { botToolNames, botTools } from "./botTools.ts";
-import { browserToolNames, browserTools, takeoverTool } from "./browser.ts";
+import { browserToolNames, browserTools, fillTool, takeoverTool } from "./browser.ts";
 import {
   boxScreen,
   computerToolNames,
@@ -52,6 +52,8 @@ export function toolsFor(
     ...botTools,
     ...(lead ? teamTools : []),
     ...(browsing ? [...browserTools, takeoverTool] : []),
+    // Only a browser bot: one with a desktop could read a filled value off the screen.
+    ...(control === "browser" ? [fillTool] : []),
     ...(control === "computer" ? computerTools(boxScreen, "box") : []),
     ...(control === "host" && screen === "cua" ? cuaTools : []),
     ...(control === "host" && typeof screen === "object" ? computerTools(screen, "host") : []),

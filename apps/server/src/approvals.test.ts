@@ -295,7 +295,8 @@ describe("the MCP endpoint", () => {
     // The tools follow the bot's control mode, and this server can't drive its own desktop.
     expect(await names()).toEqual(own);
     store.policy.setBotControl(bot.id, "browser");
-    expect(await names()).toEqual([...own, ...browsing]);
+    // Only a bot with no desktop beside its browser can fill from the Vault.
+    expect(await names()).toEqual([...own, ...browsing, "browser_fill"]);
     store.policy.setBotControl(bot.id, "computer");
     expect(await names()).toEqual([...own, ...browsing, ...desktop]);
     store.policy.setBotControl(bot.id, "host");

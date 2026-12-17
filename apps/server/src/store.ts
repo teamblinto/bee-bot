@@ -1125,6 +1125,49 @@ export const migrations: Array<{
     ALTER TABLE bots DROP COLUMN daily_token_cap;
     ALTER TABLE bots DROP COLUMN daily_usd_cap;`,
   },
+  {
+    name: "vault_items_and_transfer",
+    // Stored events lack a connector's new required fields, so they would not parse.
+    sql: `DELETE FROM events;
+    CREATE TABLE vault_items (
+      id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL,
+      created_at TEXT NOT NULL, last_used_at TEXT, last_used_bot_id TEXT
+    ) STRICT;
+    CREATE TABLE vault_item_bots (
+      item_id TEXT NOT NULL REFERENCES vault_items (id), bot_id TEXT NOT NULL REFERENCES bots (id),
+      PRIMARY KEY (item_id, bot_id)
+    ) STRICT;
+    CREATE TABLE vault_allowed (
+      bot_id TEXT NOT NULL REFERENCES bots (id), item_id TEXT NOT NULL, title TEXT NOT NULL,
+      detail TEXT NOT NULL, PRIMARY KEY (bot_id, item_id)
+    ) STRICT;
+    CREATE TABLE password_managers (
+      id TEXT PRIMARY KEY, account TEXT, vaults TEXT NOT NULL, vault_ids TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE password_manager_bots (
+      manager_id TEXT NOT NULL REFERENCES password_managers (id),
+      bot_id TEXT NOT NULL REFERENCES bots (id), PRIMARY KEY (manager_id, bot_id)
+    ) STRICT;
+    ALTER TABLE connectors ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE connectors ADD COLUMN imported_from TEXT;
+    ALTER TABLE settings ADD COLUMN last_backup_at TEXT;`,
+  },
+  {
+    name: "imported_skill_sources",
+    // A CHECK can't be altered, so the table is rebuilt. Renaming the new one, not the old, leaves
+    // bot_skills pointing at "skills".
+    sql: `CREATE TABLE skills_new (
+      name TEXT PRIMARY KEY,
+      description TEXT NOT NULL,
+      sha256 TEXT,
+      source TEXT NOT NULL CHECK (source IN ('pasted', 'folder', 'import', 'claude', 'codex')),
+      reviewed_at TEXT
+    );
+    INSERT INTO skills_new SELECT name, description, sha256, source, reviewed_at FROM skills;
+    DROP TABLE skills;
+    ALTER TABLE skills_new RENAME TO skills;`,
+  },
 ];
 
 const Migration = z.object({ id: z.number(), name: z.string() });
@@ -1582,6 +1625,10 @@ export function openEventStore(dataDir: string) {
     "DELETE FROM runs WHERE bot_id = $bot",
     "DELETE FROM wakes WHERE bot_id = $bot",
     "DELETE FROM bot_tool_grants WHERE bot_id = $bot",
+    "DELETE FROM vault_item_bots WHERE bot_id = $bot",
+    "DELETE FROM vault_allowed WHERE bot_id = $bot",
+    "DELETE FROM password_manager_bots WHERE bot_id = $bot",
+    "UPDATE vault_items SET last_used_at = NULL, last_used_bot_id = NULL WHERE last_used_bot_id = $bot",
     "DELETE FROM memory_fts WHERE rowid IN (SELECT rowid FROM memory_items WHERE bot_id = $bot)",
     "DELETE FROM memory_items WHERE bot_id = $bot",
     "DELETE FROM bot_egress_hosts WHERE bot_id = $bot",
@@ -3416,6 +3463,9 @@ export function openEventStore(dataDir: string) {
         }
       }),
     vaultStore: openVaultStore(db, tx),
+    // For the Vault, password managers and transfer, which keep their own statements.
+    db,
+    tx,
     appendAudit,
     effects,
     policy: openPolicy(db, tx, getBot),

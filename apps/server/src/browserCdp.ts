@@ -1,3 +1,4 @@
+import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
 import type { Duplex } from "node:stream";
 
@@ -126,6 +127,8 @@ const Point = z
     y: z.number(),
     screen: z.object({ x: z.number(), y: z.number() }),
     secret: z.boolean(),
+    url: z.string(),
+    password: z.boolean(),
   })
   .nullable();
 const Viewport = z.object({
@@ -160,7 +163,8 @@ const Snapshot = z.object({
 });
 
 // Runs in an isolated world: the page shares the DOM but can't see or replace `__beeRefs`.
-const collect = `(() => {
+// `filled` names the attribute that marks a field the Vault typed into: its value is never read.
+const collect = (filled: string) => `(() => {
   const selector = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],' +
     '[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=textbox],' +
     '[role=combobox],[contenteditable=""],[contenteditable=true]';
@@ -182,7 +186,8 @@ const collect = `(() => {
       role: el.getAttribute("role") || (el.tagName === "INPUT" ? "input:" + el.type : el.tagName.toLowerCase()),
       name: clip(el.getAttribute("aria-label") || el.labels?.[0]?.innerText || el.placeholder ||
         el.title || el.innerText || el.alt || el.name, 100),
-      value: el.type === "password" || typeof el.value !== "string" ? null : el.value.slice(0, 200),
+      value: el.type === "password" || el.hasAttribute("${filled}") || typeof el.value !== "string"
+        ? null : el.value.slice(0, 200),
     })),
   };
 })()`;
@@ -202,7 +207,7 @@ const locate = (index: number) => `(() => {
     : { x: x / innerWidth, y: y / innerHeight };
   const secret = el.type === "password" || /password|one-time-code|cc-/.test(el.autocomplete ?? "") ||
     /pass|secret|token|otp|cvc|cvv|\\bpin\\b/i.test((el.name ?? "") + " " + (el.id ?? ""));
-  return { x, y, screen: screenPoint, secret };
+  return { x, y, screen: screenPoint, secret, url: location.href, password: el.type === "password" };
 })()`;
 
 const keyCodes: Record<string, number> = {
@@ -299,6 +304,8 @@ async function openSession(
   const page = (method: string, params: object = {}) => cdp.send(method, params, sessionId);
   await page("Page.enable");
   let world: number | undefined;
+  // Per session, so a page can't know it in advance. Isolated worlds share only the DOM.
+  const filledMark = `data-bee-${NodeCrypto.randomBytes(6).toString("hex")}`;
 
   async function evaluate(expression: string, contextId: number) {
     const { result, exceptionDetails } = Evaluated.parse(
@@ -355,7 +362,7 @@ async function openSession(
         await page("Page.createIsolatedWorld", { frameId: frameTree.frame.id, worldName: "bee" }),
       );
       world = created.executionContextId;
-      return Snapshot.parse(await evaluate(collect, world));
+      return Snapshot.parse(await evaluate(collect(filledMark), world));
     },
     click: async (index) => {
       const point = await locateElement(index);
@@ -371,6 +378,25 @@ async function openSession(
         return null;
       }
       await click(point);
+      await page("Input.insertText", { text });
+      return { ...point.screen, secret: point.secret };
+    },
+    // The click can move focus or the page, so the spot is read again before the text goes in.
+    // `__beeRefs` holds the top frame's elements only, so a field in an iframe is out of reach.
+    fill: async (index, text, accept) => {
+      const point = await locateElement(index);
+      if (!point) {
+        return null;
+      }
+      if (!accept(point)) {
+        return "refused";
+      }
+      await click(point);
+      const again = await locateElement(index);
+      if (!again || !accept(again) || world === undefined) {
+        return "refused";
+      }
+      await evaluate(`globalThis.__beeRefs[${index}].setAttribute("${filledMark}", "")`, world);
       await page("Input.insertText", { text });
       return { ...point.screen, secret: point.secret };
     },

@@ -436,9 +436,10 @@ describe("the usage routes", () => {
   });
 });
 
+// Bitwarden's own addresses are the password managers' to reach, never an engine vendor's.
 it("server code names no credentials path and no vendor endpoint", () => {
   const banned =
-    /\.credentials|keychain|secret-tool|(?<!connectors\/)oauth\/|api\.anthropic|anthropic\.com|claude\.ai\/|https?:\/\/(?!127\.0\.0\.1|\$\{proxyHost\})/i;
+    /\.credentials|keychain|secret-tool|(?<!connectors\/)oauth\/|api\.anthropic|anthropic\.com|claude\.ai\/|https?:\/\/(?!127\.0\.0\.1|\$\{proxyHost\}|vault\.bitwarden\.com|identity\.\$\{cloud\}|api\.\$\{cloud\}|\$\{text\}|\$\{typed\})/i;
   const sources = NodeFS.readdirSync(import.meta.dirname, { recursive: true, encoding: "utf8" })
     .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
     .map((name) => [name, NodeFS.readFileSync(NodePath.join(import.meta.dirname, name), "utf8")]);

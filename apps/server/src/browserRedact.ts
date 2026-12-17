@@ -47,11 +47,21 @@ export function shownTyping(text: string, typing: Typing, secret: boolean) {
   return text.length > 40 ? `${text.slice(0, 40)}…` : text;
 }
 
-// Longest first, so a value that contains another is masked whole. The encoded form covers a value
-// that a form put into the URL.
-export function redact(text: string, typing: Typing) {
+// Every way a URL can carry it: percent-encoded, strictly so, and form-encoded (`+` for a space).
+const encodings = (secret: string) => [
+  secret,
+  encodeURIComponent(secret),
+  encodeURIComponent(secret).replace(
+    /[!'()*~]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  ),
+  new URLSearchParams([["", secret]]).toString().slice(1),
+];
+
+// Longest first, so a value that contains another is masked whole.
+export function redact(text: string, typing: Typing, as = mask) {
   const secrets = flushTyping(typing)
-    .secrets.flatMap((secret) => [secret, encodeURIComponent(secret)])
+    .secrets.flatMap(encodings)
     .toSorted((a, b) => b.length - a.length);
-  return secrets.reduce((masked, secret) => masked.replaceAll(secret, mask), text);
+  return secrets.reduce((masked, secret) => masked.replaceAll(secret, as), text);
 }

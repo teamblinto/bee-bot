@@ -68,6 +68,7 @@ import type { BoxService } from "./boxSetup.ts";
 import {
   browserExecutors,
   createBrowserBroker,
+  fillTool,
   noBrowser,
   serveHandoff,
   storeBrowserDeps,
@@ -120,9 +121,12 @@ import { scheduleProblem } from "./routines.ts";
 import { prepareSkill, readSkillFolder } from "./skills.ts";
 import { createClaudeUpdater, type runClaudeUpdate } from "./claudeUpdate.ts";
 import { createThumbnails, type Thumbnail } from "./thumbnails.ts";
+import { createTransfer, isTransferCommand } from "./transfer.ts";
 import type { EventStore } from "./store.ts";
 import { fallbackSummary, type Summarize } from "./summary.ts";
 import type { Vault } from "./vault.ts";
+import { createPasswordManagers } from "./passwordManagers.ts";
+import { createVaultItems, isVaultCommand } from "./vaultItems.ts";
 import { deleteApiKey, openVault, storeApiKey, VaultError } from "./vaultStore.ts";
 import { createSupervisor } from "./supervisor.ts";
 import { probeUrl } from "./waits.ts";
@@ -446,8 +450,23 @@ export async function startServer({
     computer.interrupt(botId);
     return boxes && hasBoxDesktop(store.getBot(botId)) ? boxes.control(botId, leaseId) : undefined;
   });
+  const onVaultChange = () => broadcast({ type: "vault-changed" });
+  const vaultItems = createVaultItems({
+    db: store.db,
+    transaction: store.tx.transaction,
+    vault,
+    managers: createPasswordManagers({
+      db: store.db,
+      vault,
+      dataDir,
+      serverMode,
+      onChange: onVaultChange,
+    }),
+    onChange: onVaultChange,
+  });
   const browser = createBrowserBroker({
     runtime: browserRuntime,
+    vault: vaultItems,
     ...storeBrowserDeps(store),
     desktop,
     check: (run, tool, args) => store.policy.check(run, tool, args, decide ?? policyDecide),
@@ -589,7 +608,9 @@ export async function startServer({
       ...(executors ?? []),
     ]),
     continuationTtlMs,
-    describe: cua?.describe,
+    describe: (tool, input) =>
+      tool === fillTool.name ? vaultItems.describe(input) : cua?.describe(tool, input),
+    vault: vaultItems,
     connectors: {
       granted: (botId, tool) => connectorHub.granted(botId, tool),
       allowAlways: (botId, tool) => connectorHub.allowAlways(botId, tool),
@@ -1222,7 +1243,30 @@ export async function startServer({
     modelsOf,
   });
 
+  const transfer = createTransfer({
+    onJob: (job) => broadcast({ type: "transfer-job", job }),
+    importDeps: { store, vault, createBot, removeBotFiles },
+    serverMode,
+    refreshConnector: (connectorId) => {
+      connectorHub.forget(connectorId);
+      return connectorHub.refresh(connectorId);
+    },
+    stopConnector: (connectorId) => {
+      connectorHub.forget(connectorId);
+      if (boxesReady()) {
+        boxes?.runtime.stop(connectorBoxId(connectorId)).catch(() => {});
+      }
+    },
+    backup: { dataDir, appVersion: serverPackage.version },
+  });
+
   function runCommand(command: Command) {
+    if (isVaultCommand(command)) {
+      return vaultItems.run(command);
+    }
+    if (isTransferCommand(command)) {
+      return transfer.run(command);
+    }
     const ok = { status: 200, body: { ok: true } };
     // Server mode: Claude's subscription is the box's own login, so Bee Bot never also holds a key.
     const credentialConflict = { status: 409, body: { code: "credential_conflict" } };
@@ -2024,6 +2068,19 @@ export async function startServer({
       return;
     }
 
+    // The one-use ticket is the credential, so a save dialog or a plain link can fetch it.
+    const backupId = /^\/transfer\/backup\/([\w-]{1,64})$/.exec(url.pathname)?.[1];
+    if (request.method === "GET" && backupId) {
+      if (!originAllowed(origin)) {
+        sendJson(response, 403, { code: "origin_refused" });
+        return;
+      }
+      transfer
+        .sendBackup(backupId, url.searchParams.get("ticket"), response)
+        .catch(() => response.destroy());
+      return;
+    }
+
     // Before the token and protocol checks: a client reads this to learn whether it can connect.
     if (request.method === "GET" && url.pathname === "/.well-known/bee-bot") {
       if (!originAllowed(origin)) {
@@ -2087,6 +2144,21 @@ export async function startServer({
     } else if (request.method === "GET" && url.pathname.startsWith("/attachments/")) {
       handleDownload(url.pathname.slice("/attachments/".length), response).catch(() =>
         response.destroy(),
+      );
+    } else if (request.method === "GET" && url.pathname === "/vault") {
+      vaultItems.view().then(
+        (view) => sendJson(response, 200, view),
+        () => sendJson(response, 500, { code: "storage_failed" }),
+      );
+    } else if (request.method === "GET" && url.pathname === "/transfer") {
+      transfer.view().then(
+        (view) => sendJson(response, 200, view),
+        () => sendJson(response, 500, { code: "storage_failed" }),
+      );
+    } else if (request.method === "POST" && url.pathname === "/transfer/backup") {
+      transfer.receiveBackup(request).then(
+        ({ status, body }) => sendJson(response, status, body),
+        () => sendJson(response, 500, { code: "storage_failed" }),
       );
     } else if (request.method === "POST" && url.pathname === "/commands") {
       handleCommand(request, response).catch(() => response.destroy());
@@ -2192,6 +2264,10 @@ export async function startServer({
             send(client, { type: "box-availability", availability: boxes.availability() });
           }
           send(client, { type: "host-control", availability: hostControl() });
+          const job = transfer.job();
+          if (job) {
+            send(client, { type: "transfer-job", job });
+          }
           if (claudeUpdater) {
             send(client, { type: "claude-update", update: claudeUpdater.state() });
           }
@@ -2277,6 +2353,8 @@ export async function startServer({
       approvals.close();
       gates.close();
       claudeUpdater?.close();
+      vaultItems.close();
+      transfer.close();
       await supervisor.close();
       connectorHub.close();
       for (const client of [

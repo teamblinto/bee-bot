@@ -306,6 +306,8 @@ type Options = {
   // Plain words for an action on the screen, in place of its JSON.
   describe?: ((tool: string, input: Record<string, unknown>) => string | undefined) | undefined;
   connectors?: ConnectorApprovals | undefined;
+  // "Always allow" for a saved Vault item: false for a card, or an item the bot may not use.
+  vault?: { allowAlways: (botId: string, itemId: string, host: string) => boolean } | undefined;
 };
 
 export function createApprovals({
@@ -319,6 +321,7 @@ export function createApprovals({
   onSettled = () => {},
   describe = () => undefined,
   connectors,
+  vault,
 }: Options) {
   const runs = new Map<string, Run>();
   const held = new Map<string, HeldCall>();
@@ -655,14 +658,21 @@ export function createApprovals({
         if (!row) {
           return { status: 404, body: { code: "not_found" } };
         }
-        if (row.kind !== "approval" || !isConnectorTool(row.tool)) {
+        const fill = row.tool === "browser_fill";
+        if (row.kind !== "approval" || !(isConnectorTool(row.tool) || fill)) {
           return { status: 403, body: { code: "always_not_allowed" } };
         }
         if (row.digest !== digest || row.status !== "waiting") {
           const code = row.digest !== digest ? "digest_mismatch" : "continuation_closed";
           return { status: 409, body: { code } };
         }
-        if (!connectors?.allowAlways(row.botId, row.tool)) {
+        const { item, host } = Request.parse(JSON.parse(row.request)).input;
+        const allowed = fill
+          ? typeof item === "string" &&
+            typeof host === "string" &&
+            vault?.allowAlways(row.botId, item, host)
+          : connectors?.allowAlways(row.botId, row.tool);
+        if (!allowed) {
           return { status: 403, body: { code: "always_not_allowed" } };
         }
       }

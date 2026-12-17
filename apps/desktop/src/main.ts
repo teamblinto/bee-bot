@@ -1,5 +1,8 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
 import { pathToFileURL } from "node:url";
 
 import { type Command, protocolVersion } from "@beebot/contracts";
@@ -342,6 +345,52 @@ ipcMain.handle("pick-folder", async (event) => {
     ? dialog.showOpenDialog(window, options)
     : dialog.showOpenDialog(options));
   return picked.canceled ? null : (picked.filePaths[0] ?? null);
+});
+
+const savedBackups = new Set<string>();
+
+// The page hands over the server's one-use ticket URL, so the file never passes through it.
+ipcMain.handle("save-backup", async (event, url: unknown, fileName: unknown) => {
+  const source = typeof url === "string" ? URL.parse(url, connection.url) : null;
+  if (
+    source?.origin !== new URL(connection.url).origin ||
+    !source.pathname.startsWith("/transfer/backup/") ||
+    typeof fileName !== "string"
+  ) {
+    return { error: "failed" };
+  }
+  const window = BrowserWindow.fromWebContents(event.sender);
+  const options = {
+    defaultPath: NodePath.join(app.getPath("documents"), NodePath.basename(fileName)),
+    filters: [{ name: "Bee Bot backup", extensions: ["beebot"] }],
+  };
+  const picked = await (window
+    ? dialog.showSaveDialog(window, options)
+    : dialog.showSaveDialog(options));
+  if (picked.canceled || !picked.filePath) {
+    return null;
+  }
+  const path = picked.filePath;
+  try {
+    const response = await fetch(source);
+    if (!response.ok || !response.body) {
+      return { error: "failed" };
+    }
+    // Electron's fetch is typed with the DOM's stream, which is Node's at run time.
+    const body = response.body as unknown as NodeWebReadableStream<Uint8Array>;
+    await pipeline(Readable.fromWeb(body), NodeFS.createWriteStream(path));
+    savedBackups.add(path);
+    return { path, size: (await NodeFS.promises.stat(path)).size };
+  } catch (error) {
+    await NodeFS.promises.rm(path, { force: true }).catch(() => {});
+    return { error: (error as NodeJS.ErrnoException).code === "ENOSPC" ? "disk_full" : "failed" };
+  }
+});
+
+ipcMain.handle("show-in-folder", (_event, path: unknown) => {
+  if (typeof path === "string" && savedBackups.has(path)) {
+    shell.showItemInFolder(path);
+  }
 });
 
 ipcMain.handle("do-not-disturb", () => doNotDisturb());

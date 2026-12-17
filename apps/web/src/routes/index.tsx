@@ -12,6 +12,7 @@ import { Onboarding } from "../components/Onboarding";
 import { RoomDialog } from "../components/RoomDialog";
 import { RoomView } from "../components/RoomView";
 import { SettingsPage } from "../components/SettingsPage";
+import { Toasts } from "../components/SettingsParts";
 import { Sidebar } from "../components/Sidebar";
 import { iconProps } from "../components/ui";
 import { UsagePage } from "../components/UsagePage";
@@ -89,7 +90,7 @@ function Home() {
   const [dialog, setDialog] = useState<"new" | "room" | Bot>();
   const [roomId, setRoomId] = useState<string>();
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [page, setPage] = useState<"needs" | "usage" | "audit" | "wall" | "settings">();
+  const [page, setPage] = useState<"needs" | "usage" | "keys" | "audit" | "wall" | "settings">();
   const [computerFor, setComputerFor] = useState<string>();
   const [archived, setArchived] = useState<Bot>();
   // Per bot and in memory only. Lives here so a failed send can restore into a reopened chat.
@@ -188,7 +189,7 @@ function Home() {
         }}
         onClose={() => setDrawerOpen(false)}
       />
-      <main className="flex min-w-0 flex-1">
+      <main className="relative flex min-w-0 flex-1">
         {page === "needs" ? (
           <NeedsYouPage
             connection={connection}
@@ -197,10 +198,21 @@ function Home() {
           />
         ) : page === "usage" ? (
           <UsagePage connection={connection} onOpenDrawer={() => setDrawerOpen(true)} />
+        ) : page === "keys" ? (
+          <UsagePage
+            connection={connection}
+            initialView="keys"
+            onOpenDrawer={() => setDrawerOpen(true)}
+          />
         ) : page === "audit" ? (
           <AuditPage connection={connection} onOpenDrawer={() => setDrawerOpen(true)} />
         ) : page === "settings" ? (
-          <SettingsPage onOpenDrawer={() => setDrawerOpen(true)} />
+          <SettingsPage
+            connection={connection}
+            onOpenDrawer={() => setDrawerOpen(true)}
+            onOpenKeys={() => setPage("keys")}
+            onOpenChat={openChat}
+          />
         ) : page === "wall" ? (
           <WallPage
             connection={connection}
@@ -264,6 +276,7 @@ function Home() {
             </div>
           </div>
         )}
+        <Toasts />
       </main>
       {archived && (
         <div

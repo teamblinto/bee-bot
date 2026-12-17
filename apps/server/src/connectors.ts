@@ -4,6 +4,7 @@ import * as NodeNet from "node:net";
 import type { DatabaseSync } from "node:sqlite";
 
 import {
+  AiAppId,
   Connector,
   ConnectorAuth,
   connectorToolPrefix,
@@ -424,6 +425,8 @@ const ConnectorRow = z
     headerKeys: json(z.array(z.string())),
     envKeys: json(z.array(z.string())),
     egressHosts: json(z.array(z.string())),
+    enabled: flag,
+    importedFrom: AiAppId.nullable(),
     hasSecret: flag,
     hasOauth: flag,
     grants: json(z.array(ConnectorGrant)),
@@ -461,7 +464,13 @@ export type NewConnector = Pick<
   | "ownerBotId"
   | "headerKeys"
   | "envKeys"
-> & { status: ConnectorStatus; lastError: string | null; slug?: string | undefined };
+> & {
+  status: ConnectorStatus;
+  lastError: string | null;
+  slug?: string | undefined;
+  enabled?: boolean;
+  importedFrom?: AiAppId | null;
+};
 
 export function openConnectors(
   db: DatabaseSync,
@@ -473,7 +482,7 @@ export function openConnectors(
     c.last_error AS lastError, c.tools_json AS tools, c.tools_hash AS toolsHash,
     c.reviewed_hash AS reviewedHash, c.reviewed_tools_json AS reviewedTools,
     c.read_only_tools AS readOnlyTools, c.header_keys AS headerKeys, c.env_keys AS envKeys,
-    c.egress_hosts AS egressHosts, c.refreshed_at AS refreshedAt, c.created_at AS createdAt,
+    c.egress_hosts AS egressHosts, c.enabled, c.imported_from AS importedFrom, c.refreshed_at AS refreshedAt, c.created_at AS createdAt,
     EXISTS (SELECT 1 FROM vault_entries WHERE name = 'connector:' || c.id || ':secret') AS hasSecret,
     EXISTS (SELECT 1 FROM vault_entries WHERE name = 'connector:' || c.id || ':oauth') AS hasOauth,
     (SELECT json_group_array(json_object('botId', bot_id, 'tools', json(tools),
@@ -484,13 +493,14 @@ export function openConnectors(
   const selectSlugs = db.prepare("SELECT slug FROM connectors");
   const selectVisible = db.prepare(
     `SELECT ${columns} FROM connectors c
-     WHERE c.owner_bot_id IS NULL OR c.owner_bot_id = ? ORDER BY c.name, c.slug`,
+     WHERE c.enabled = 1 AND (c.owner_bot_id IS NULL OR c.owner_bot_id = ?)
+     ORDER BY c.name, c.slug`,
   );
   const botExists = db.prepare("SELECT 1 FROM bots WHERE id = ?");
   const insert = db.prepare(
     `INSERT INTO connectors (id, slug, name, transport, url, command, args, auth, owner_bot_id,
-       header_keys, env_keys, status, last_error, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       header_keys, env_keys, status, last_error, created_at, enabled, imported_from)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const updateFields = db.prepare(
     "UPDATE connectors SET name = ?, url = ?, reads_private = ?, egress_hosts = ? WHERE id = ?",
@@ -509,6 +519,7 @@ export function openConnectors(
   );
   const remove = db.prepare("DELETE FROM connectors WHERE id = ?");
   const removeGrants = db.prepare("DELETE FROM bot_connectors WHERE connector_id = ?");
+  const updateEnabled = db.prepare("UPDATE connectors SET enabled = ? WHERE id = ?");
   const upsertGrant = db.prepare(
     `INSERT INTO bot_connectors (bot_id, connector_id, tools, allow_writes) VALUES (?, ?, ?, ?)
      ON CONFLICT (bot_id, connector_id) DO UPDATE SET tools = excluded.tools,
@@ -592,6 +603,8 @@ export function openConnectors(
           fields.status,
           fields.lastError,
           new Date().toISOString(),
+          fields.enabled === false ? 0 : 1,
+          fields.importedFrom ?? null,
         );
         const connector = changed(id);
         if (connector) {
@@ -687,6 +700,9 @@ export function openConnectors(
         if (connector.ownerBotId !== null && connector.ownerBotId !== botId) {
           return "connector_private";
         }
+        if (on && !connector.enabled) {
+          return "connector_off";
+        }
         if (on) {
           upsertGrant.run(
             botId,
@@ -709,6 +725,25 @@ export function openConnectors(
           });
         }
         return updated ?? "not_found";
+      }),
+
+    // Off, no bot keeps it: switching it on again starts from no grants.
+    setConnectorEnabled: (id: string, enabled: boolean) =>
+      transaction(() => {
+        const connector = getConnector(id);
+        if (!connector) {
+          return undefined;
+        }
+        updateEnabled.run(enabled ? 1 : 0, id);
+        if (!enabled) {
+          removeGrants.run(id);
+        }
+        audit(
+          connector.ownerBotId,
+          enabled ? "connector_enabled" : "connector_disabled",
+          connector,
+        );
+        return changed(id);
       }),
 
     // "Always allow" on a card: this write no longer asks for this bot.

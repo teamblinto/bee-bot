@@ -1,6 +1,12 @@
 import { z } from "zod";
 
-export const protocolVersion = 48;
+import { AiAppId, TransferJob, transferCommands } from "./transfer.ts";
+import { vaultCommands } from "./vault.ts";
+
+export * from "./transfer.ts";
+export * from "./vault.ts";
+
+export const protocolVersion = 49;
 
 // Restarting can't fix these, so the desktop supervisor gives up on them.
 export const noRestartExitCodes = {
@@ -705,7 +711,7 @@ export const SkillFilePath = z
 export const Skill = z.object({
   name: SkillName,
   description: z.string(),
-  source: z.enum(["pasted", "folder"]),
+  source: z.enum(["pasted", "folder", "import", "claude", "codex"]),
   text: z.string(),
   sha256: z.string().nullable(),
   reviewedSha256: z.string().nullable(),
@@ -781,6 +787,9 @@ export const Connector = z.object({
   egressHosts: z.array(z.string()),
   authStatus: z.enum(["not_needed", "missing", "saved", "signed_in", "signed_out"]),
   grants: z.array(ConnectorGrant),
+  // Off, it is never contacted or started, and no bot sees it.
+  enabled: z.boolean(),
+  importedFrom: AiAppId.nullable(),
   refreshedAt: z.string().nullable(),
   createdAt: z.string(),
 });
@@ -1252,6 +1261,9 @@ export const ServerMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("host-control"), availability: HostControlAvailability }),
   // Sent on subscribe and on every change, by a server that can update Claude Code.
   z.object({ type: z.literal("claude-update"), update: ClaudeUpdate }),
+  // `GET /vault` answers differently now.
+  z.object({ type: z.literal("vault-changed") }),
+  z.object({ type: z.literal("transfer-job"), job: TransferJob.nullable() }),
   // A small JPEG of a bot's screen, base64, sent only to clients watching the wall. Never persisted.
   z.object({
     type: z.literal("thumbnail"),
@@ -1671,7 +1683,7 @@ export const Command = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("skip-firing"), firingId: z.uuid() }),
   // Box mode (R17). On a hand_off, "approve" means the owner did it themselves. "always" is for a
-  // connector write only: it stops asking for that tool, then approves.
+  // connector write or a vault item only: it stops asking for that one, then approves.
   z.object({
     type: z.literal("decide-continuation"),
     continuationId: z.uuid(),
@@ -1728,6 +1740,8 @@ export const Command = z.discriminatedUnion("type", [
   // From the web app, which never talks to PostHog itself. Dropped unless usage data is on.
   z.object({ type: z.literal("track"), event: WebUsageEvent }),
   z.object({ type: z.literal("report-error"), error: ErrorReport }),
+  ...vaultCommands,
+  ...transferCommands,
 ]);
 export type Command = z.infer<typeof Command>;
 const commandTypes = new Set<string>(Command.options.map((option) => option.shape.type.value));

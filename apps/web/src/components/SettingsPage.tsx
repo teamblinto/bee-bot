@@ -1,16 +1,20 @@
-import { CircleCheck, type LucideIcon, Moon, PanelLeft, Sun, Volume2, X } from "lucide-react";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { ArrowLeftRight, Lock, type LucideIcon, Moon, PanelLeft, Sun, Volume2 } from "lucide-react";
+import { type ReactNode, useId, useState } from "react";
 
 import { defaultSettings, savePreferences, type SoundKind, usePreferences } from "../preferences";
+import type { ConnectionState } from "../serverConnection";
 import { playSound, soundKinds } from "../sounds";
+import { showToast } from "../toast";
 import { Avatar } from "./Avatar";
+import { TransferPage } from "./TransferPage";
 import { iconProps, switchClass, SystemTheme } from "./ui";
-
-const toastMs = 5000;
+import { VaultPage } from "./VaultPage";
 
 const sections = [
   { value: "appearance", label: "Appearance", Icon: SystemTheme },
   { value: "sounds", label: "Sounds", Icon: Volume2 },
+  { value: "vault", label: "Vault", Icon: Lock },
+  { value: "transfer", label: "Import & export", Icon: ArrowLeftRight },
 ] as const;
 
 const soundRows: Record<SoundKind, { label: string; help: string }> = {
@@ -242,18 +246,18 @@ function Sounds() {
   );
 }
 
-export function SettingsPage({ onOpenDrawer }: { onOpenDrawer: () => void }) {
+export function SettingsPage({
+  connection,
+  onOpenDrawer,
+  onOpenKeys,
+  onOpenChat,
+}: {
+  connection: ConnectionState;
+  onOpenDrawer: () => void;
+  onOpenKeys: () => void;
+  onOpenChat: (botId: string) => void;
+}) {
   const [section, setSection] = useState<(typeof sections)[number]["value"]>("appearance");
-  // When the settings were last reset, while the toast shows.
-  const [resetAt, setResetAt] = useState<number>();
-
-  useEffect(() => {
-    if (!resetAt) {
-      return undefined;
-    }
-    const timer = setTimeout(() => setResetAt(undefined), toastMs);
-    return () => clearTimeout(timer);
-  }, [resetAt]);
 
   return (
     <section className="relative flex min-w-0 flex-1 flex-col" aria-label="Settings">
@@ -308,30 +312,22 @@ export function SettingsPage({ onOpenDrawer }: { onOpenDrawer: () => void }) {
               <Appearance
                 onReset={() => {
                   savePreferences(defaultSettings);
-                  setResetAt(Date.now());
+                  showToast("Settings reset to defaults");
                 }}
               />
-            ) : (
+            ) : section === "sounds" ? (
               <Sounds />
+            ) : section === "vault" ? (
+              <VaultPage connection={connection} onOpenKeys={onOpenKeys} />
+            ) : (
+              <TransferPage
+                connection={connection}
+                onOpenChat={onOpenChat}
+                onOpenVault={() => setSection("vault")}
+              />
             )}
           </div>
         </div>
-      </div>
-      <div role="status">
-        {resetAt && (
-          <div className="menu absolute bottom-8 left-1/2 z-30 flex min-w-[300px] -translate-x-1/2 items-center gap-2 py-2 pr-2 pl-3 text-body-s transition-[opacity,translate] duration-200 starting:translate-y-2 starting:opacity-0">
-            <CircleCheck {...iconProps} className="shrink-0 text-success-status" />
-            <span className="flex-1">Settings reset to defaults</span>
-            <button
-              type="button"
-              aria-label="Dismiss"
-              className="button button-icon button-sm"
-              onClick={() => setResetAt(undefined)}
-            >
-              <X {...iconProps} />
-            </button>
-          </div>
-        )}
       </div>
     </section>
   );

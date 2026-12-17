@@ -44,6 +44,7 @@ import type { DesktopControl } from "./display.ts";
 import type { EventStore } from "./store.ts";
 import { type Takeover, takeoverTtlMs } from "./takeovers.ts";
 import { handoffRequested, trackUsage } from "./usageEvents.ts";
+import { FillField, hostMatches, numberForms, type VaultItems } from "./vaultItems.ts";
 
 const text = { type: "string" };
 const ref = { type: "string", description: "An element ref from your latest snapshot" };
@@ -81,6 +82,30 @@ export const browserTools = [
   },
 ];
 
+// Ids and refs only: the model never sends or receives a saved value.
+export const fillTool = {
+  name: "browser_fill",
+  description:
+    "Types a saved Vault item into fields of the page, by the item's id from your latest " +
+    "snapshot's `vault` list and the fields' refs. You never see the values. Fields: a login's " +
+    "username, password; a card's number, expiry (MM/YY), expiry_month, expiry_year (4 digits), " +
+    "cvc, holder; a contact's name, given_name, family_name, email, phone, company, address, " +
+    "address2, city, region, postal_code, country. A password goes only into a password field, " +
+    "and a login only on its own site over https. Fields inside an iframe can't be reached. Then " +
+    "returns a new snapshot.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      item: { type: "string", description: "An item id from the snapshot's `vault` list" },
+      fields: {
+        type: "array",
+        items: schema({ ref, field: { type: "string", enum: FillField.options } }),
+      },
+    },
+    required: ["item", "fields"],
+  },
+};
+
 // Asking grants nothing: the owner decides whether to take over, and the bot waits either way.
 export const takeoverTool = {
   name: "request_takeover",
@@ -90,7 +115,9 @@ export const takeoverTool = {
   inputSchema: schema({ reason: { type: "string", description: "What the owner should do" } }),
 };
 
-export const browserToolNames = new Set([...browserTools, takeoverTool].map(({ name }) => name));
+export const browserToolNames = new Set(
+  [...browserTools, fillTool, takeoverTool].map(({ name }) => name),
+);
 
 const Args = {
   browser_navigate: z.object({ url: z.string().trim().min(1).max(2048) }),
@@ -98,6 +125,15 @@ const Args = {
   browser_click: z.object({ ref: z.string().max(32) }),
   browser_type: z.object({ ref: z.string().max(32), text: z.string().max(4000) }),
   browser_back: z.object({}),
+  browser_fill: z.object({
+    item: z.string().max(300),
+    // The page's host when the bot asked, set by the broker: an approval holds for that site only.
+    host: z.string().max(253).optional(),
+    fields: z
+      .array(z.object({ ref: z.string().max(32), field: FillField }))
+      .min(1)
+      .max(12),
+  }),
   request_takeover: z.object({ reason: z.string().trim().min(1).max(300) }),
 };
 type BrowserTool = keyof typeof Args;
@@ -110,6 +146,20 @@ export function resolveUrl(raw: string) {
     return undefined;
   }
   return url;
+}
+
+// This computer's own addresses, where the browser's DevTools and other local servers listen.
+export function isLoopback(url: URL) {
+  const host = url.hostname;
+  return (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    /^127\.|^0\.0\.0\.0$/.test(host) ||
+    host === "[::1]" ||
+    host === "[::]" ||
+    host.startsWith("[::ffff:7f") ||
+    host.startsWith("[::ffff:127.")
+  );
 }
 
 // What the owner typed in the address bar. A bare host such as `example.com` means https.
@@ -164,6 +214,11 @@ export type BrowserDeps = {
   takeoverTtlMs?: number;
   // What the bot just did on its screen, for the owner's overlay.
   activity?: (botId: string, activity: Activity) => void;
+  vault?: Pick<
+    VaultItems,
+    "fillable" | "offers" | "values" | "preapproved" | "allowedOnce" | "used"
+  >;
+  now?: () => number;
 };
 
 type Tab = {
@@ -177,6 +232,8 @@ type Tab = {
   stopScreencast: Promise<() => Promise<void>> | null;
   page: PageState | null;
   stopWatch: Promise<() => void> | null;
+  // The address of the latest snapshot.
+  url: string;
 };
 
 const notices: Record<HandoffReason, (detail: string) => string> = {
@@ -185,6 +242,15 @@ const notices: Record<HandoffReason, (detail: string) => string> = {
   hand_off: (reason) => `This browser step is yours to do: ${reason}. Open Browser in my menu.`,
   takeover: (reason) => `Please take over my computer: ${reason}. Open Browser in my menu.`,
 };
+const notAccepted = (host: string) =>
+  `${host} didn’t accept the saved login. Open Browser in my menu, take control and sign in.`;
+
+const vaultMask = "[from Vault]";
+const minMasked = 6;
+const unmasked: ReadonlySet<string> = new Set(["cvc", "expiry", "expiry_month", "expiry_year"]);
+const passwordTryMs = 10 * 60_000;
+const fieldRoles =
+  /^input:(text|email|tel|number|password|search|url)?$|^(textarea|select|textbox|combobox)$/;
 
 const takeoverAudit = (takeover: Takeover | undefined) =>
   takeover && { runId: takeover.runId, reason: `takeover:${takeover.id}` };
@@ -196,6 +262,15 @@ export function createBrowserBroker(deps: BrowserDeps) {
   // The desktop's side of the lease, by bot: a lost tab must not forget that the owner still
   // drives, or that the bot hasn't looked since the handback.
   const desks = new Map<string, Desk>();
+  // Values filled from the Vault, by bot: they outlive a lost tab, since the page and profile do.
+  const filled = new Map<string, Typing>();
+  // `<bot> <host>` to the last password fill there, and whether the bot acted on the page since.
+  const passwordTries = new Map<string, { at: number; acted: boolean }>();
+  const now = deps.now ?? Date.now;
+  const triedPassword = (botId: string, host: string) => {
+    const tried = passwordTries.get(`${botId} ${host}`);
+    return tried && now() - tried.at < passwordTryMs ? tried : undefined;
+  };
 
   function open(botId: string) {
     const existing = tabs.get(botId);
@@ -230,6 +305,7 @@ export function createBrowserBroker(deps: BrowserDeps) {
         stopScreencast: null,
         page: null,
         stopWatch: null,
+        url: "about:blank",
       }));
     tabs.set(botId, opening);
     opening.then(
@@ -277,12 +353,14 @@ export function createBrowserBroker(deps: BrowserDeps) {
   async function snapshot(tab: Tab) {
     const page = await tab.session.snapshot();
     tab.lease = afterSnapshot(tab.lease);
+    tab.url = page.url;
     return page;
   }
 
   // Everything the bot reads of the page passes through here, so nothing the owner typed reaches it.
-  function present(tab: Tab, page: PageSnapshot) {
-    const clean = (value: string) => redact(value, tab.typing);
+  function present(botId: string, tab: Tab, page: PageSnapshot) {
+    const clean = (value: string) =>
+      redact(redact(value, tab.typing), filled.get(botId) ?? noTyping, vaultMask);
     return {
       url: clean(page.url),
       title: clean(page.title),
@@ -297,11 +375,17 @@ export function createBrowserBroker(deps: BrowserDeps) {
     };
   }
 
-  function requestHandoff(run: BrowserRun, tab: Tab, reason: HandoffReason, note: string | null) {
+  function requestHandoff(
+    run: BrowserRun,
+    tab: Tab,
+    reason: HandoffReason,
+    note: string | null,
+    notice = notices[reason](note ?? "A site"),
+  ) {
     tab.requested = { reason, note };
     trackUsage(handoffRequested(reason, note));
     deps.setPaused(run.botId, true);
-    deps.notify(run, notices[reason](note ?? "A site"));
+    deps.notify(run, notice);
     broadcastLease(tab);
   }
 
@@ -328,25 +412,164 @@ export function createBrowserBroker(deps: BrowserDeps) {
     return answer({ status: "paused", reason: "takeover", note: endTurn });
   }
 
-  async function observe(run: BrowserRun, tab: Tab) {
+  // A login page the bot holds a saved login for is its to fill, once: if the bot acted after
+  // filling the password and still sees a sign-in, the site didn't take it.
+  async function observe(run: BrowserRun, tab: Tab, justFilled = false) {
     const page = await snapshot(tab);
+    const hostname = URL.parse(page.url)?.hostname ?? "";
+    const inputs = page.elements.some(({ role }) => fieldRoles.test(role));
+    const vault = (await deps.vault?.offers(run.botId, page.url, inputs)) ?? [];
     const challenge = detectChallenge(page);
-    if (challenge) {
+    if (challenge === "login" && !justFilled && triedPassword(run.botId, hostname)?.acted) {
+      requestHandoff(run, tab, "login", hostname, notAccepted(hostname));
+      return answer({ status: "paused", reason: challenge, note: endTurn });
+    }
+    if (challenge && !(challenge === "login" && vault.some(({ kind }) => kind === "login"))) {
       const host = URL.parse(page.url)?.host ?? "A site";
       requestHandoff(run, tab, challenge, host);
       return answer({ status: "paused", reason: challenge, note: endTurn });
     }
-    return answer({ status: "ok", page: present(tab, page) });
+    const presented = present(run.botId, tab, page);
+    return answer({ status: "ok", page: vault.length > 0 ? { ...presented, vault } : presented });
+  }
+
+  async function fill(
+    run: BrowserRun,
+    tab: Tab,
+    { item, fields, host }: z.infer<typeof Args.browser_fill>,
+    approved: boolean,
+  ) {
+    const vault = deps.vault;
+    if (!vault) {
+      return refused("The Vault isn't available.");
+    }
+    // Before the refs: a page that moved since the owner said yes is a different site to fill.
+    const hostname = URL.parse(tab.url)?.hostname ?? "";
+    if (!host || hostname !== host) {
+      return refused(`This was asked for on ${host || "another page"}. Take a new snapshot.`);
+    }
+    const indexes: number[] = [];
+    for (const { ref } of fields) {
+      const may = botMay(tab.lease, ref);
+      if (may === "human_has_control") {
+        return refused("The owner has control of the browser. Try again later.");
+      }
+      const index = parseRef(ref)?.index;
+      if (may === "stale_ref" || index === undefined) {
+        const page = await snapshot(tab);
+        return answer({
+          status: "stale_ref",
+          note: "The page changed since that ref. Here is a fresh snapshot: act again.",
+          page: present(run.botId, tab, page),
+        });
+      }
+      indexes.push(index);
+    }
+    const target = vault.fillable(run.botId, item);
+    if (typeof target === "string") {
+      return refused(target);
+    }
+    const password = fields.some(({ field }) => field === "password");
+    if (password && triedPassword(run.botId, hostname)) {
+      requestHandoff(run, tab, "login", hostname, notAccepted(hostname));
+      return answer({ status: "paused", reason: "login", note: endTurn });
+    }
+    const values = await vault.values(
+      run.botId,
+      item,
+      fields.map(({ field }) => field),
+    );
+    if (typeof values === "string") {
+      return refused(values);
+    }
+    // Masked before anything is typed, so no snapshot can carry a value back. A short value would
+    // make the mask an oracle (guess it in a URL, see where the mask lands), so it isn't masked:
+    // the filled field's value is never read back instead.
+    filled.set(
+      run.botId,
+      values
+        .flatMap((value, at) => {
+          const field = fields[at]?.field ?? "cvc";
+          if (unmasked.has(field) || value.length < minMasked) {
+            return [];
+          }
+          return field === "number" ? numberForms(value) : [value];
+        })
+        .reduce(addSecret, filled.get(run.botId) ?? noTyping),
+    );
+    for (const [at, { field }] of fields.entries()) {
+      let why = "";
+      const accept = ({ url, password: isPassword }: { url: string; password: boolean }) => {
+        const page = URL.parse(url);
+        const onSite =
+          page?.protocol === "https:" &&
+          page.hostname === host &&
+          (target.host === null || hostMatches(url, target.host));
+        if (!onSite) {
+          why =
+            target.host === null
+              ? `This was allowed for ${host} only.`
+              : `This saved login is typed only on ${target.host} over https.`;
+        } else if (field === "password" && !isPassword) {
+          why = "A saved password goes only into a password field.";
+        }
+        return why === "";
+      };
+      const spot = await tab.session.fill(indexes[at] ?? -1, values[at] ?? "", accept);
+      if (spot === null) {
+        return refused("That element is gone. Take a new snapshot.");
+      }
+      if (spot === "refused") {
+        return refused(`${why || "The page changed."} Nothing more was typed.`);
+      }
+      if (field === "password") {
+        passwordTries.set(`${run.botId} ${hostname}`, { at: now(), acted: false });
+      }
+      deps.activity?.(run.botId, {
+        kind: "type",
+        x: Math.min(1, Math.max(0, spot.x)),
+        y: Math.min(1, Math.max(0, spot.y)),
+        text: "•••",
+      });
+    }
+    if (approved && target.kind !== "card") {
+      vault.allowedOnce(run.botId, item, hostname);
+    }
+    vault.used(run.botId, item);
+    deps.appendAudit({
+      runId: run.id,
+      botId: run.botId,
+      status: "filled",
+      reason: null,
+      tool: fillTool.name,
+      initiator: "bot",
+      attended: run.attended,
+      digest: digestOf({ item, fields }),
+    });
+    return observe(run, tab, true);
   }
 
   // Acts without asking the broker: for a call it allowed, or one the owner approved.
-  async function perform(run: BrowserRun, tool: BrowserTool, args: unknown) {
+  async function perform(run: BrowserRun, tool: BrowserTool, args: unknown, approved = false) {
     const tab = await open(run.botId);
+    if (tool === "browser_fill") {
+      const parsed = Args.browser_fill.safeParse(args);
+      return parsed.success
+        ? fill(run, tab, parsed.data, approved)
+        : refused(`invalid_arguments for ${tool}`);
+    }
     const parsed = Args[tool].safeParse(args);
     if (!parsed.success) {
       return refused(`invalid_arguments for ${tool}`);
     }
     const data: Record<string, string> = parsed.data;
+    if (tool !== "browser_snapshot") {
+      for (const [key, tried] of passwordTries) {
+        if (key.startsWith(`${run.botId} `)) {
+          tried.acted = true;
+        }
+      }
+    }
     const may = botMay(tab.lease, data.ref);
     if (may === "human_has_control") {
       return refused("The owner has control of the browser. Try again later.");
@@ -357,7 +580,7 @@ export function createBrowserBroker(deps: BrowserDeps) {
       return answer({
         status: "stale_ref",
         note: "The page changed since that ref. Here is a fresh snapshot: act again.",
-        page: present(tab, page),
+        page: present(run.botId, tab, page),
       });
     }
     let target: ScreenTarget | null | undefined;
@@ -393,18 +616,46 @@ export function createBrowserBroker(deps: BrowserDeps) {
     if (!parsed.success) {
       return refused(`invalid_arguments for ${name}`);
     }
-    const data: Record<string, string> = parsed.data;
-    if (data.url !== undefined && !resolveUrl(data.url)) {
-      return refused("Only http and https URLs without credentials can be opened.");
+    const data = parsed.data;
+    if ("url" in data) {
+      const url = resolveUrl(data.url);
+      if (!url) {
+        return refused("Only http and https URLs without credentials can be opened.");
+      }
+      if (isLoopback(url)) {
+        return refused("Pages on this computer's own addresses can't be opened.");
+      }
+    }
+    // Checked before the owner is asked, and again as each value goes in.
+    const pageUrl = opened.get(run.botId)?.url ?? "";
+    if ("item" in data) {
+      const target = deps.vault?.fillable(run.botId, data.item) ?? "The Vault isn't available.";
+      if (typeof target === "string") {
+        return refused(target);
+      }
+      if (target.host !== null && !hostMatches(pageUrl, target.host)) {
+        return refused(`This saved login is typed only on ${target.host} over https.`);
+      }
     }
     // Before the sidecar is touched, so a bot without the grant never opens a page.
-    const decision = deps.check(run, name, data);
+    let decision = deps.check(run, name, data);
     if (decision.kind === "deny") {
       return refused(decision.reason);
     }
+    // Allowed always, or once on this site a moment ago: the owner already said yes.
+    const hostname = URL.parse(pageUrl)?.hostname ?? "";
+    // The host comes from the page, never from the bot.
+    const input = "item" in data ? { ...data, host: hostname } : data;
+    if (
+      decision.kind === "approve" &&
+      "item" in data &&
+      deps.vault?.preapproved(run.botId, data.item, hostname)
+    ) {
+      decision = { kind: "allow" };
+    }
     // `perform` checks who holds the browser once the owner has approved.
     if (decision.kind === "approve") {
-      return deps.requestApproval(run, name, data);
+      return deps.requestApproval(run, name, input);
     }
     let tab: Tab;
     try {
@@ -431,10 +682,10 @@ export function createBrowserBroker(deps: BrowserDeps) {
         return answer({ status: "handed_off", reason: decision.reason, note: endTurn });
       case "allow":
         if (name === "request_takeover") {
-          return requestTakeover(run, tab, data.reason ?? "");
+          return requestTakeover(run, tab, "reason" in data ? data.reason : "");
         }
         try {
-          return await perform(run, name, data);
+          return await perform(run, name, input);
         } catch (error) {
           // The next call opens the sidecar's page afresh, in case the browser restarted.
           console.error(`beebotd: browser ${name} failed: ${(error as Error)?.name}`);
@@ -601,9 +852,9 @@ export function createBrowserBroker(deps: BrowserDeps) {
         dropTakeover(botId, await tabs.get(botId)?.catch(() => undefined));
       }
     },
-    perform: (run: BrowserRun, tool: string, args: unknown) =>
+    perform: (run: BrowserRun, tool: string, args: unknown, approved = false) =>
       isBrowserTool(tool)
-        ? perform(run, tool, args)
+        ? perform(run, tool, args, approved)
         : Promise.resolve(refused(`unknown tool ${tool}`)),
     attach,
     held: (botId: string) => opened.get(botId)?.lease.holder === "human",
@@ -640,10 +891,10 @@ const Answer = z.object({ status: z.string() });
 export function browserExecutors(broker: Pick<BrowserBroker, "perform">) {
   const execute: Execute = async ({ botId, runId, tool, payload }) => {
     const { input } = ApprovedCall.parse(JSON.parse(payload));
-    const text = await broker.perform({ id: runId, botId, attended: true }, tool, input);
+    const text = await broker.perform({ id: runId, botId, attended: true }, tool, input, true);
     return { ok: Answer.safeParse(JSON.parse(text)).data?.status === "ok", output: text };
   };
-  return browserTools.map(({ name }) => [name, execute] as const);
+  return [...browserTools, fillTool].map(({ name }) => [name, execute] as const);
 }
 
 const handedBack =

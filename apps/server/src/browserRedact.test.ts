@@ -42,6 +42,13 @@ describe("owner input redaction", () => {
     expect(redact("q=p%40ss%20word and p@ss word", typing)).toBe(`q=${mask} and ${mask}`);
   });
 
+  it("masks the value as a form or a strict encoder puts it into a URL", () => {
+    const typing = addSecret(noTyping, "it's a (pass)!");
+    expect(redact("a=it%27s+a+%28pass%29%21&b=it%27s%20a%20%28pass%29%21", typing)).toBe(
+      `a=${mask}&b=${mask}`,
+    );
+  });
+
   it("leaves one or two typed characters, which would mask the whole page", () => {
     expect(redact("a b", typed([...keys("a"), click, ...keys("b")]))).toBe("a b");
   });

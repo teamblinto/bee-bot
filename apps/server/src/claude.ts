@@ -99,6 +99,7 @@ export const beeTools = [
   "browser_snapshot",
   "browser_click",
   "browser_type",
+  "browser_fill",
   "browser_back",
   "request_takeover",
   "computer_screenshot",

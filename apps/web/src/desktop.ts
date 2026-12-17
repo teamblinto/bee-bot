@@ -7,6 +7,14 @@ declare global {
     beeDesktop?: {
       pickFolder: () => Promise<string | null>;
       doNotDisturb?: () => Promise<boolean>;
+      // Streams a backup the server made from its ticket URL into a file the owner picks. Null when
+      // they cancel.
+      saveBackup?: (
+        url: string,
+        fileName: string,
+      ) => Promise<{ path: string; size: number } | { error: "disk_full" | "failed" } | null>;
+      // Only for a path saveBackup returned.
+      showInFolder?: (path: string) => void;
       updates?: {
         getState: () => Promise<DesktopUpdateState>;
         onState: (listener: (state: DesktopUpdateState) => void) => () => void;

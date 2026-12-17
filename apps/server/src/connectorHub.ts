@@ -260,6 +260,9 @@ export function createConnectorHub({
   }
 
   async function connect(connector: Connector): Promise<{ client: Client; stderr?: () => string }> {
+    if (!connector.enabled) {
+      throw new ConnectorError("error", "It is switched off.");
+    }
     if (connector.transport === "stdio" && connector.command) {
       return connectBoxed(connector, connector.command);
     }
@@ -406,7 +409,8 @@ export function createConnectorHub({
     }
     const work = (async () => {
       const connector = connectors.getConnector(id);
-      if (!connector) {
+      // Off means never contacted, and a local one never started.
+      if (!connector?.enabled) {
         return;
       }
       try {
@@ -524,7 +528,7 @@ export function createConnectorHub({
   // Only connectors this bot could ever see, so another bot's private one stays unknown.
   function resolve(botId: string, name: string) {
     for (const connector of connectors.listConnectors()) {
-      if (connector.ownerBotId !== null && connector.ownerBotId !== botId) {
+      if (!connector.enabled || (connector.ownerBotId !== null && connector.ownerBotId !== botId)) {
         continue;
       }
       if (connector.status !== "ok" && name === unavailableName(connector)) {

@@ -317,6 +317,10 @@ const toolVerbs = new Map([
     "mcp__bee__memory_forget",
     { running: "Forgetting a memory", done: "", bare: "Forgot a memory" },
   ],
+  [
+    "mcp__bee__browser_fill",
+    { running: "Filling from the Vault", done: "", bare: "Filled from the Vault" },
+  ],
   ["mcp__bee__computer_windows", { running: "Listing windows", done: "", bare: "Listed windows" }],
   ["mcp__bee__computer_open", { running: "Opening an app", done: "", bare: "Opened an app" }],
   [

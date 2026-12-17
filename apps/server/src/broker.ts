@@ -126,6 +126,13 @@ const browserRules: Record<string, ToolRule> = {
     grant: browserGrant,
     typed: true,
   },
+  // A saved login, card or contact goes into the page. The input holds ids only, and the owner is
+  // asked unless they allowed the item already, which the browser broker checks.
+  browser_fill: {
+    labels: legs("readsUntrusted", "sideEffect"),
+    grant: browserGrant,
+    ask: true,
+  },
   // The page it lands on can be one the bot was sent to, and loading it again can send something.
   browser_back: { labels: legs("readsUntrusted", "sideEffect"), grant: browserGrant },
 };
