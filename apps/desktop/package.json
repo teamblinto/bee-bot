@@ -1,6 +1,6 @@
 {
   "name": "@beebot/desktop",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "private": true,
   "description": "Bee Bot desktop app",
   "type": "module",
